@@ -756,17 +756,37 @@ def _speak_many(engine: Engine, key: str, items: list[tuple[Path, str]]) -> None
         ref = _design(engine, key)
         info = json.loads((voices_dir(engine) / f"{key}.json").read_text())
         ref_text = info.get("reference_text", CALM_REFERENCE_TEXT)
-        parts: dict[int, list[np.ndarray]] = {}
-        for r in engine.read_many(_model(engine, engine.read_role), [text for _, text in items], ref, ref_text):
-            parts.setdefault(r.sequence_idx, []).append(np.array(r.audio, dtype=np.float32).ravel())
+        model, usual = _model(engine, engine.read_role), _read_wav(ref)
+
+        def batch(texts: list[str]) -> list[np.ndarray | None]:
+            parts: dict[int, list[np.ndarray]] = {}
+            for r in engine.read_many(model, texts, ref, ref_text):
+                parts.setdefault(r.sequence_idx, []).append(np.array(r.audio, dtype=np.float32).ravel())
+            made = [np.clip(np.concatenate(parts[i]), -1, 1) if i in parts else None for i in range(len(texts))]
+            return [s if s is not None and len(s) > SAMPLE_RATE // 10 else None for s in made]
+
+        # A take that fails its checks is made again together with the others that failed, not one at
+        # a time: alone, a take takes twice as long, and four lines in ten need a second one.
+        takes = [[s] if s is not None else [] for s in batch([text for _, text in items])]
+        judged: dict[int, tuple] = {}
+        for _ in range(SPARE_ROUNDS):
+            again = [i for i, (_, text) in enumerate(items) if takes[i] and not _good(engine, takes[i][-1], text, usual, judged)]
+            if not again:
+                break
+            for i, s in zip(again, batch([items[i][1] for i in again])):
+                if s is not None:
+                    takes[i].append(s)
         for i, (out, text) in enumerate(items):
-            first = np.clip(np.concatenate(parts[i]), -1, 1) if i in parts else None
-            _speak_line(engine, out, text, key, first=first if first is not None and len(first) > SAMPLE_RATE // 10 else None)
+            _speak_line(engine, out, text, key, first=takes[i][0] if takes[i] else None, spares=takes[i][1:], judged=judged)
     finally:
         _last_line = time.monotonic()
 
 
-def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "", first: np.ndarray | None = None) -> None:
+def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "", first: np.ndarray | None = None,
+                spares: list[np.ndarray] | None = None, judged: dict[int, tuple] | None = None) -> None:
+    """Makes one line, checks it and keeps the best take. `first` and `spares` are takes made already
+    (with other lines), used before any is made here; `judged` is what's known of them (see _good)."""
+    spares = list(spares or [])
     ref = _design(engine, key)
     info = json.loads((voices_dir(engine) / f"{key}.json").read_text())
     ref_text = info.get("reference_text", CALM_REFERENCE_TEXT)  # voices made before samples were recorded with it
@@ -778,6 +798,8 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
     usual_text = info.get("reference_text", CALM_REFERENCE_TEXT)
 
     def generate() -> np.ndarray:
+        if spares and not styled:
+            return spares.pop(0)
         for _ in range(2):
             try:
                 return read()
@@ -826,11 +848,10 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
         # A line of a word or three is often read by someone else: with so little to say, the clone
         # drifts (one take in four of Leto's "Well, gentlemen," came out 30-70% higher than his
         # voice). It's made again until it sounds like them, keeping the closest.
-        usual_samples, limit = _read_wav(usual), MAX_SHORT_RISE_QUESTION if intonation(text) == "question" else MAX_SHORT_RISE
-        enough = MIN_ONE_WORD_LIKENESS if len(text.split()) == 1 else MIN_SHORT_LIKENESS
+        usual_samples, enough = _read_wav(usual), _short_enough(text)
 
-        def score(s: np.ndarray) -> float:  # how alike, much less when it's too high to be them
-            return _likeness(engine, s, usual_samples) - max(0.0, _pitch_rise(s, usual_samples) - limit)
+        def score(s: np.ndarray) -> float:
+            return _short_score(engine, s, text, usual_samples)
 
         best = score(samples)
         for _ in range(SHORT_RETRIES):
@@ -847,7 +868,9 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
     # takes that are still the same person).
     tune = intonation(text)
 
-    found: dict[int, tuple] = {}  # by take, as listening to one takes a moment
+    # By take, as listening to one takes a moment. A copy: takes made here are let go of after this
+    # line, and another line's take could then have the same id.
+    found = dict(judged or {})
     # A word heard the same wrong way in two takes is the listener mishearing it ("traitor" as
     # "trader"), not the voice: it no longer counts.
     misheard: set[tuple[int, str]] = set()
@@ -855,18 +878,12 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
     def faults(s: np.ndarray) -> tuple[int, int, float, float, float]:
         # Sound that isn't speech and wrong words are worst, then the wrong tune, then a clipped end.
         if id(s) not in found:
-            clipped, rise = _ending(s) > CUT_DB, _end_rise(s) if tune else 1.0
-            off = max(0.0, rise - MAX_STATEMENT_RISE) if tune == "statement" else max(0.0, MIN_QUESTION_RISE - rise)
-            if tune == "statement":  # its last word said loud and high, like a shout
-                off += max(0.0, _tail_lift(s) - MAX_TAIL_LIFT)
-            ran_on = _dots_gaps(s, text)[1] if SPACED_DOTS in text else 0  # ran straight through the dots
-            noise, wrong = _listen(engine, s, text)
-            found[id(s)] = (noise, wrong, off, int(clipped) + ran_on, _ending(s))
+            found[id(s)] = _take_faults(engine, s, text)
         noise, wrong, off, other, end = found[id(s)]
         wrong = len(set(wrong) - misheard)
         return 4 * int(noise > 0) + 4 * int(wrong > 0) + 2 * int(off > 0) + other, wrong, noise, off, end
 
-    takes = [samples]  # kept, so a take's id isn't reused while its faults are remembered
+    takes = [samples, *spares]  # kept, so a take's id isn't reused while its faults are remembered
     for _ in range(0 if not samples.any() else TUNE_RETRIES if tune == "question" else CUT_RETRIES):  # a pause has no ending to fix
         if not faults(samples)[0]:
             break
@@ -881,8 +898,46 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
     system.encode(wav, out, SAMPLE_RATE)
 
 
+def _take_faults(engine: Engine, s: np.ndarray, text: str) -> tuple:
+    """What's wrong with a take: (seconds of sound that isn't speech, words said wrong, how far the
+    tune is off, clipped end and dots run through, how loud the end is)."""
+    tune = intonation(text)
+    clipped, rise = _ending(s) > CUT_DB, _end_rise(s) if tune else 1.0
+    # A line with no tune to keep ("he said," "What then?" "…") is never off.
+    off = (max(0.0, rise - MAX_STATEMENT_RISE) if tune == "statement" else
+           max(0.0, MIN_QUESTION_RISE - rise) if tune == "question" else 0.0)
+    if tune == "statement":  # its last word said loud and high, like a shout
+        off += max(0.0, _tail_lift(s) - MAX_TAIL_LIFT)
+    ran_on = _dots_gaps(s, text)[1] if SPACED_DOTS in text else 0  # ran straight through the dots
+    noise, wrong = _listen(engine, s, text)
+    return noise, wrong, off, int(clipped) + ran_on, _ending(s)
+
+
+def _short_enough(text: str) -> float:
+    return MIN_ONE_WORD_LIKENESS if len(text.split()) == 1 else MIN_SHORT_LIKENESS
+
+
+def _short_score(engine: Engine, s: np.ndarray, text: str, usual: np.ndarray) -> float:
+    """How like the speaker a short line's take is; much less when it's too high to be them."""
+    limit = MAX_SHORT_RISE_QUESTION if intonation(text) == "question" else MAX_SHORT_RISE
+    return _likeness(engine, s, usual) - max(0.0, _pitch_rise(s, usual) - limit)
+
+
+def _good(engine: Engine, s: np.ndarray, text: str, usual: np.ndarray, judged: dict[int, tuple]) -> bool:
+    """Whether a take passes the checks _speak_line makes, so no other is needed. What's found is kept
+    in `judged`, by take, for _speak_line."""
+    if not s.any():
+        return True  # a pause
+    if engine.fingerprint and short_line(text) and _short_score(engine, s, text, usual) < _short_enough(text):
+        return False
+    judged[id(s)] = _take_faults(engine, s, text)
+    noise, wrong, off, other, _ = judged[id(s)]
+    return not (noise or wrong or off or other)
+
+
 STYLE_RETRIES = 2
 CUT_RETRIES = 2
+SPARE_ROUNDS = 2  # rounds of retakes made together for a group of lines (see _speak_many)
 # Lines this short are checked for being read in the speaker's voice (see _speak_line). By the
 # fingerprint, Leto's good takes of a two-word line scored 0.97-0.98, those that weren't him 0.90-0.96
 # (one word is too little to tell by: right or not, it scores 0.95-0.97, so the pitch tells); and a
@@ -916,12 +971,12 @@ MIN_QUESTION_RISE = 1.1
 # ("the familiar scrawl. . . Yooay's." at 1.25-1.32 in half its takes). Of 400 saved lines of Dune, 1%
 # of statements went past it.
 MAX_TAIL_LIFT = 1.2
-TUNE_RETRIES = 3  # a flat question is common, so it gets one more try
+TUNE_RETRIES = 2  # a third try fixed few flat questions more, and cost a take each
 TUNE_VERSION = 1  # in the name of the audio of questions: bump to make only those again
 FADE_IN_MS, FADE_OUT_MS, TAIL_MS = 5, 40, 40
 # A question asking who, what, where… falls at the end in English, like a statement, so it's left
 # as read; one asking yes or no ("Do you…?", "Nothing to identify him?") rises.
-WH_QUESTION = re.compile(r"^\W*(?:(?:and|but|so|well|then|oh|now|or)\W+)*"
+WH_QUESTION = re.compile(r"^\W*(?:[A-Z][\w’'-]*,\s*)?(?:(?:and|but|so|well|then|oh|now|or)\W+)*"  # "Chani, what is this?"
                          r"(?:who|whom|whose|what|whatever|where|when|why|how|which)\b", re.IGNORECASE)
 CLOSERS = "\"”’')]"
 
@@ -993,6 +1048,7 @@ def _wrong_words(text: str, heard: str) -> list[tuple[int, str]]:
         return "".join(re.sub(r"'s$", "", w) for w in ws)
 
     said, got = words(text), [w.lower() for w in words(heard)]
+    respelled = store.respellings()  # "sietch" said as "seech", which it hears as "siege"
     plain = [w.lower() for w in said]
     wrong = []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, plain, got, autojunk=False).get_opcodes():
@@ -1004,7 +1060,7 @@ def _wrong_words(text: str, heard: str) -> list[tuple[int, str]]:
             continue
         # A name among them throws the words around it out of line, and a near spelling is the
         # listener's ("Be hush" as "behush", "surgeon's" as "surgeon", "ducal" as "dukeal").
-        if not all(said[i].islower() and _known(plain[i]) for i in range(i1, i2)):
+        if not all(said[i].islower() and _known(plain[i]) and plain[i] not in respelled for i in range(i1, i2)):
             continue
         if op == "replace" and difflib.SequenceMatcher(None, letters(plain[i1:i2]), letters(got[j1:j2])).ratio() >= SAME_SPELLING:
             continue

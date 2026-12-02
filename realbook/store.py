@@ -432,6 +432,17 @@ def spoken_title(chapter: dict) -> str | None:
     return title or None
 
 
+def respellings() -> set[str]:
+    """The words the open books' names are respelled as ("seech" for "sietch"), in lower case: not
+    words a listener can be expected to hear. Respellings that only split a word ("worm sign") aren't."""
+    out = set()
+    for book in list(_cache.values()):
+        for name, said in (book.get("pronunciations") or {}).items():
+            if said.replace(" ", "").lower() != name.lower():
+                out |= {w.lower().replace("’", "'") for w in re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", said)}
+    return out
+
+
 def spoken(book: dict, text: str) -> str:
     """`text` as the voices should say it: the book's names respelled the way they're pronounced
     ("Piter" → "Peter"), so every voice says them the same way every time."""

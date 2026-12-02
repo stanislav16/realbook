@@ -374,12 +374,13 @@ def _voice_of(person: dict, narrator: bool, depth: int = 0) -> dict:
 def _fits(person: dict, same: dict, narrator: bool) -> bool:
     """Whether a voice suits them: the book may say later (its AI reading, a review) that this one is
     a woman where the other book's was a man, a child where it was a grown man (Leto II, not Duke
-    Leto: a year or two older is fine), or that someone in the story tells this book."""
+    Leto), or that someone in the story tells this book. A character in another age group sounds
+    different: years passed between the books (a boy in the first, a young man in the next), so they
+    get a voice for their age here, as after a time jump inside a book."""
     genders = {person.get("gender", "unknown"), same.get("gender", "unknown")} - {"unknown"}
     if narrator:
         return len(genders) < 2 and (person.get("teller") == "character") == (same.get("teller") == "character")
-    ages = AGES.get(person.get("age", "adult"), 2), AGES.get(same.get("age", "adult"), 2)
-    return len(genders) < 2 and abs(ages[0] - ages[1]) < 2
+    return len(genders) < 2 and person.get("age", "adult") == same.get("age", "adult")
 
 
 def follow(book: dict) -> bool:

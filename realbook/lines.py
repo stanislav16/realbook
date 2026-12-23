@@ -10,19 +10,25 @@ from pathlib import Path
 
 import numpy as np
 
-from . import heuristic, store, system, tts, voices
+from . import emotions, heuristic, moods, store, system, tts, voices
 
 RATE = 24000
 GAP_TITLE = 0.8  # seconds between the chapter's title and its first line, as in an exported audiobook
 _joining = threading.Lock()
 
 
+def style_of(seg: dict, styles: dict) -> str:
+    """How the line is said. Lines nobody in the cast says are the narrator's, who acts them only with
+    the emotions add-on: without it, a shout would come out as someone else."""
+    return styles.get(seg["q"], "") if seg["kind"] == "dialogue" and (seg.get("speaker") or emotions.active()) else ""
+
+
 def _spec(book: dict, segments: list[dict], seg: dict, styles: dict | None) -> tuple:
     chapter = next((i for i, ch in enumerate(book["chapters"]) if ch["segments"] is segments), None)
     v = store.voice_for(book, seg, chapter)
     if styles is None:
-        styles = heuristic.line_styles(segments)
-    style = styles.get(seg["q"], "") if seg["kind"] == "dialogue" and seg.get("speaker") else ""
+        styles = moods.styles(book, segments)
+    style = style_of(seg, styles)
     return (store.audio_dir(book["id"]), store.spoken(book, heuristic.as_said(segments, seg)), v["voice"], v["rate"], v.get("pitch_shift", 0)), {
         "style": style, "take": seg.get("take", 0)}
 

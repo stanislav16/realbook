@@ -12,6 +12,8 @@ MAC = sys.platform == "darwin"
 datas = [
     (str(ROOT / "realbook" / "static"), "realbook/static"),
     (str(ROOT / "realbook" / "samples"), "realbook/samples"),
+    # Run by the emotions add-on's own Python, so it must be there as a file
+    (str(ROOT / "realbook" / "emotion_worker.py"), "realbook"),
     # Kokoro: tokenizer config, and espeak-ng's pronunciation data
     *collect_data_files("kokoro_onnx"),
     *collect_data_files("espeakng_loader"),

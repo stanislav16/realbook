@@ -214,6 +214,7 @@ struct SettingsScreen: View {
     private var c: [String: Any] { model.config }
     private var kokoro: [String: Any] { c["kokoro"] as? [String: Any] ?? [:] }
     private var qwen: [String: Any] { c["qwen"] as? [String: Any] ?? [:] }
+    private var emotions: [String: Any] { c["emotions"] as? [String: Any] ?? [:] }
 
     var body: some View {
         Form {
@@ -232,6 +233,13 @@ struct SettingsScreen: View {
                 }
                 if qwen["supported"] as? Bool == true && qwen["installed"] as? Bool != true {
                     offer("qwen", qwen, "Designed voices make a voice for each character from how the book describes them, accents included, and you can rewrite any description. \(qwen["speed"] as? String ?? "")", button: "Download Designed Voices")
+                }
+                if emotions["installed"] as? Bool == true && c["voice_engine"] as? String == "qwen" {
+                    Toggle("Characters speak with emotion", isOn: Binding(get: { emotions["enabled"] as? Bool ?? true }, set: { put(["emotions": $0]) }))
+                    let making = emotions["making"] as? Int ?? 0
+                    Text(making > 0 ? "Making \(making) emotional sample\(making == 1 ? "" : "s")… about a minute each. Until then, those lines are read in the usual voice."
+                         : "They shout, plead, threaten and whisper where the book says so. Each character’s first time takes about a minute to make, in the background.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Find Voice Models…") { finder = true }
                 LabeledContent("More Mac voices") {

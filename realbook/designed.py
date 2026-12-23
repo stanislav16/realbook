@@ -31,7 +31,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import store, system
+from . import emotions, store, system
 
 HF = "https://huggingface.co"
 SAMPLE_RATE = 24000
@@ -411,6 +411,7 @@ def describe(voice: str) -> dict | None:
 def prune(in_use: set[str]) -> int:
     """Delete designed voices no book uses any more (they're made again if ever needed). Returns how many."""
     removed = 0
+    emotions.prune(in_use)
     for engine in ENGINES.values():
         for info in voices_dir(engine).glob("*.json") if voices_dir(engine).exists() else []:
             if f"{engine.name}:{info.stem}" not in in_use:
@@ -670,6 +671,8 @@ def style_description(description: str, style: str) -> str:
 
 def style_tag(style: str) -> str:
     """`style` with its version, for naming samples and cached lines ("loud2")."""
+    if emotions.active():
+        return emotions.tag(style)
     version = STYLES[style].version if style in STYLES else 1
     return style if version == 1 else f"{style}{version}"
 
@@ -689,7 +692,10 @@ def _pitch_rise(samples: np.ndarray, usual: np.ndarray) -> float:
 
 
 def supports(voice: str, style: str) -> bool:
+    """Whether a line in this voice can be read in this style now. With the emotions add-on, once its sample is made."""
     engine = engine_of(voice)
+    if engine and emotions.active():
+        return emotions.ready(voice, style)
     return bool(engine) and style in engine.styles
 
 
@@ -742,6 +748,11 @@ def _likeness(engine: Engine, a: np.ndarray, b: np.ndarray) -> float:
 def _speak(engine: Engine, out: Path, text: str, key: str, style: str = "") -> None:
     global _last_line
     try:
+        if style and emotions.active() and emotions.ready(f"{engine.name}:{key}", style):
+            try:
+                return _save(emotions.speak(engine, text, key, style), text, out)
+            except NoAudio:
+                style = ""
         _speak_line(engine, out, text, key, style)
     finally:
         _last_line = time.monotonic()  # quiet is measured from when a line finished
@@ -892,6 +903,10 @@ def _speak_line(engine: Engine, out: Path, text: str, key: str, style: str = "",
         misheard |= set(found[id(samples)][1]) & set(found[id(again)][1])
         if faults(again) < faults(samples) and acceptable(again):
             samples = again
+    _save(samples, text, out)
+
+
+def _save(samples: np.ndarray, text: str, out: Path) -> None:
     with tempfile.NamedTemporaryFile(suffix=".wav", dir=out.parent, delete=False) as tmp:
         wav = Path(tmp.name)
     _write_wav(wav, _tidy_ends(_longer_pauses(samples, text)))
@@ -1266,6 +1281,9 @@ def _style_in_background(engine: Engine, name: str, style: str) -> None:
 
 def design_styles_ahead(wanted: list[tuple[str, str]]) -> None:
     """Design these (voice, style) samples in the background, before a shouted or upset line needs one."""
+    if emotions.active():
+        emotions.want(wanted)
+        return
     for name, style in wanted:
         engine = engine_of(name)
         if (engine and style in engine.styles and not _style_path(engine, _key(name), style).exists()

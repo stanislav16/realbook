@@ -670,7 +670,8 @@ QUIET_ADVERB = re.compile(r"\b(?:said|says|asked|asks|replied|answered|spoke|add
 def _speech_verb(bare: str, inflected: str) -> re.Pattern:
     """A verb of speaking: any inflected form ("roared", "yells"), or the bare form after I/we/you/they
     ("I shout"). A bare "shout" or "shriek" elsewhere is usually a noun ("Deigh's shriek of pain")."""
-    return re.compile(r"\b(?:%s)\b|\b(?:I|we|you|they)\s+(?:\w+ly\s+)?(?:%s)\b" % (inflected, bare), re.IGNORECASE)
+    not_said = r"(?!\s+(?:up|off|open|shut|back|for|on|his|her|their|its|it)\b)"  # "Paul snapped up the rapier"
+    return re.compile(r"\b(?:%s)\b%s|\b(?:I|we|you|they)\s+(?:\w+ly\s+)?(?:%s)\b%s" % (inflected, not_said, bare, not_said), re.IGNORECASE)
 
 
 UPSET_VERB = _speech_verb("plead|beg|sob|weep|wail|whimper|stammer|stutter",
@@ -682,6 +683,26 @@ LOUD_VERB = _speech_verb("shout|yell|roar|scream|bellow|shriek|holler|cry out",
                          r"shout(?:s|ed|ing)|yell(?:s|ed|ing)|roar(?:s|ed|ing)|scream(?:s|ed|ing)|bellow(?:s|ed|ing)"
                          r"|shriek(?:s|ed|ing)|holler(?:s|ed|ing)|cr(?:ies|ied|ying) out")
 LOUD_VOICE = re.compile(r"\braised (?:his|her|their|my) voice\b|\bat the top of (?:his|her|their|my) lungs\b", re.IGNORECASE)
+# Said loudly whatever the words; and said loudly only when the line itself has an exclamation mark
+# ("“Now!” he demanded", but not "“Why?” he demanded").
+LOUD_ORDER = _speech_verb("bark|thunder|rage", r"bark(?:s|ed|ing)|thunder(?:s|ed|ing)|rag(?:es|ed|ing)")
+LOUD_IF_EXCLAIMED = _speech_verb("snap|demand|order|command|exclaim|cry|call|protest|insist|snarl|growl|rumble",
+                                 r"snap(?:s|ped|ping)|demand(?:s|ed|ing)|order(?:s|ed|ing)|command(?:s|ed|ing)|exclaim(?:s|ed|ing)"
+                                 r"|cr(?:ies|ied|ying)|call(?:s|ed|ing)|protest(?:s|ed|ing)|insist(?:s|ed|ing)|snarl(?:s|ed|ing)"
+                                 r"|growl(?:s|ed|ing)|rumbl(?:es|ed|ing)")
+AFRAID_VERB = _speech_verb("gasp|pant|blurt", r"gasp(?:s|ed|ing)|pant(?:s|ed|ing)|blurt(?:s|ed|ing)")
+AFRAID_VOICE = re.compile(r"\b(?:said|asked|cried|called|whispered|replied|answered)\b.{0,25}\b(?:in (?:alarm|terror|panic|fear|fright)|fearfully|frantically|breathlessly|nervously)\b"
+                          r"|\b(?:fear|panic|terror|alarm|fright) in (?:his|her|their|my) (?:voice|tone)\b"
+                          r"|\bvoice (?:was |full of |tight with |thick with |edged with )+(?:fear|panic|terror|alarm|frightened|terrified)\b", re.IGNORECASE)
+MENACE_VERB = _speech_verb("growl|snarl|sneer|threaten", r"growl(?:s|ed|ing)|snarl(?:s|ed|ing)|sneer(?:s|ed|ing)|threaten(?:s|ed|ing)")
+MENACE_VOICE = re.compile(r"\b(?:said|asked|replied|answered|spoke|added)\b.{0,20}\b(?:coldly|icily|menacingly|threateningly|venomously)\b"
+                          r"|\b(?:cold|icy|deadly|menacing|threatening|venomous) (?:voice|tone)\b"
+                          r"|\bvoice (?:was |came |turned |went |grew )?(?:\w+ly )?(?:cold|icy|deadly|menacing|venomous)\b", re.IGNORECASE)
+CALM_TAG = re.compile(r"\b(?:laugh|chuckl|smil|grin|joke|muse|agree|sigh|nod)\w*\b", re.IGNORECASE)  # "“Good!” she laughed"
+# In a fight or a chase, lines with an exclamation mark often have no speech tag at all.
+HEAT_REACH = 4  # quotes looked at on either side
+HEAT_NEEDED = 3  # of them shouted, or with an exclamation mark
+CALMED = re.compile(r"\b(?:calm(?:ly|ed)?|gently|mildly|evenly|cheerfully|dryly|wryly|casually|softly|quietly|relaxed)\b", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
@@ -691,12 +712,19 @@ def _tag_start(sentence: str) -> str:
 
 def line_styles(segments: list[dict]) -> dict[int, str]:
     """How the narration says quotes are spoken, by `q`: "quiet" (whispered, muttered), "upset"
-    (pleaded, sobbed, voice breaking) or "loud" (shouted, roared). Quotes not described are left out.
+    (pleaded, sobbed, voice breaking), "afraid" (gasped, in alarm), "loud" (shouted, barked) or "menace"
+    (snarled, said coldly). Quotes not described are left out, unless they're exclaimed in the middle
+    of a heated scene, which makes them "loud". (moods.py adds what the narration doesn't say.)
 
     Only the sentence touching the quote counts: "“It burns,” he whispered." or "She bent close,
     lowered her voice almost to a whisper. “You will feel pain…”" — not a whisper three sentences on.
     """
     styles: dict[int, str] = {}
+    exclaimed: dict[int, bool] = {}
+    tagged: dict[int, bool] = {}  # quotes with a speech tag that says something other than "shouted"
+    for seg in segments:
+        if seg["kind"] == "dialogue":
+            exclaimed[seg["q"]] = exclaimed.get(seg["q"], False) or bool(re.search(r"![”’\"']*\s*$|!\s", seg["text"]))
     for i, seg in enumerate(segments):
         if seg["kind"] != "dialogue":
             continue
@@ -706,15 +734,33 @@ def line_styles(segments: list[dict]) -> dict[int, str]:
         if i > 0 and segments[i - 1]["kind"] != "dialogue" and segments[i - 1]["para"] == seg["para"]:
             before = _SENTENCE_END.split(segments[i - 1]["text"].strip())[-1]
         near = [s for s in (after, before) if s]
+        # A tag before the quote leads into it: "Paul barked: “…”"
+        tags = [_tag_start(after)] + ([" ".join(before.split()[-6:])] if before.rstrip().endswith((",", ":")) else [])
+        said = lambda verb: any(verb.search(t) for t in tags)
         if any(QUIET_TAG.search(s) or QUIET_ADVERB.search(s) for s in near):
             style = "quiet"
         elif UPSET_VERB.search(_tag_start(after)) or any(UPSET_VOICE.search(s) for s in near):
             style = "upset"
-        elif LOUD_VERB.search(_tag_start(after)) or any(LOUD_VOICE.search(s) for s in near):
+        elif LOUD_VERB.search(_tag_start(after)) or any(LOUD_VOICE.search(s) for s in near) or said(LOUD_ORDER):
             style = "loud"
+        elif said(AFRAID_VERB) or any(AFRAID_VOICE.search(s) for s in near):
+            style = "afraid"
+        elif exclaimed[seg["q"]] and said(LOUD_IF_EXCLAIMED):
+            style = "loud"
+        elif said(MENACE_VERB) or any(MENACE_VOICE.search(s) for s in near):
+            style = "menace"
         else:
+            if CALM_TAG.search(_tag_start(after)) or any(CALMED.search(s) for s in (_tag_start(after), before)):
+                tagged[seg["q"]] = True
             continue
         styles.setdefault(seg["q"], style)
+    order = list(exclaimed)
+    hot = {q for q in order if exclaimed[q] or styles.get(q) == "loud"}
+    for n, q in enumerate(order):
+        if exclaimed[q] and q not in styles and q not in tagged:
+            around = order[max(0, n - HEAT_REACH):n] + order[n + 1:n + 1 + HEAT_REACH]
+            if sum(o in hot for o in around) >= HEAT_NEEDED:
+                styles[q] = "loud"
     return styles
 
 

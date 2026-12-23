@@ -823,7 +823,7 @@ struct ReviewExportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Export for AI Review").font(.headline)
-            Text("Have a stronger AI, like Claude, check who says each line and how each character should sound. RealBook makes a ZIP with the book split into parts, each with its own instructions.").font(.callout).foregroundStyle(.secondary)
+            Text("Have a stronger AI, like Claude, check who says each line, how each character should sound and, with emotional voices on, the mood of every line. RealBook makes a ZIP with the book split into parts, each with its own instructions.").font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 4) {
                 Text("1. Unzip it, open a chat at claude.ai (or another strong AI) and drag in Part 1. No need to type anything; the file explains the task.")
                 Text("2. The AI answers with a block of corrections. Copy its whole reply.")
@@ -875,7 +875,7 @@ struct ReviewImportSheet: View {
                     Task {
                         do {
                             let r = try await reader.api.object("api/books/\(reader.id)/review/import", method: "POST", json: ["text": text])
-                            let parts: [(String, String)] = [("speakers", "speakers"), ("characters", "characters"), ("added", "new"), ("merged", "merged"), ("said", "pronunciations"), ("later", "later voices")]
+                            let parts: [(String, String)] = [("speakers", "speakers"), ("characters", "characters"), ("added", "new"), ("merged", "merged"), ("said", "pronunciations"), ("later", "later voices"), ("moods", "lines with a mood")]
                             let bits = parts.compactMap { key, name in (r[key] as? Int).flatMap { $0 > 0 ? "\($0) \(name)" : nil } }
                                 + ((r["teller"] as? Int ?? 0) > 0 ? ["the narrator"] : [])
                             let skipped = r["skipped_count"] as? Int ?? 0

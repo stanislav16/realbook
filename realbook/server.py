@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ahead, claude_analyzer, importer, export, heuristic, lines, review, kokoro_tts, local_analyzer, model_finder, designed, remote, store, system, tts, voices
+from . import ahead, claude_analyzer, emotions, importer, export, heuristic, lines, review, kokoro_tts, local_analyzer, model_finder, designed, remote, store, system, tts, voices
 
 HERE = Path(__file__).resolve().parent
 app = FastAPI(title="RealBook")
@@ -88,6 +88,7 @@ def config(request: Request = None):
         "apple_for_accents": values.get("apple_for_accents", True),
         "kokoro": kokoro_tts.install_status(),
         **{name: designed.install_status(engine) for name, engine in designed.ENGINES.items()},
+        "emotions": emotions.status(),
         "local_ai": local_analyzer.status(),
         "appearance": values.get("appearance", {}),
         "hide_voice_banner": values.get("hide_voice_banner", False),
@@ -105,6 +106,7 @@ class SettingsUpdate(BaseModel):
     apple_for_accents: bool | None = None
     appearance: dict | None = None  # reader theme, font, size: kept here because the app's port changes each launch
     hide_voice_banner: bool | None = None
+    emotions: bool | None = None  # with the emotions add-on: characters shout, plead and whisper
 
 
 @app.put("/api/settings")
@@ -132,6 +134,8 @@ def update_settings(s: SettingsUpdate):
         values["apple_for_accents"] = s.apple_for_accents
         voice_change = True
     store.save_settings(values)
+    if s.emotions is not None:
+        emotions.set_enabled(s.emotions)
     if voice_change:
         store.recast_all()
         if voices.designed_engine():
@@ -287,16 +291,24 @@ def get_book(book_id: str):
     }
 
 
+def _styles_needed(b: dict, ch: dict) -> set[tuple[str, str]]:
+    styles = heuristic.line_styles(ch["segments"])
+    voice_of = {c["id"]: c["voice"] for c in b["characters"]}
+    return {(voice_of[s["speaker"]], styles[s["q"]]) for s in ch["segments"]
+            if s["kind"] == "dialogue" and s.get("speaker") in voice_of and s["q"] in styles}
+
+
 @app.get("/api/books/{book_id}/chapters/{n}")
 def get_chapter(book_id: str, n: int):
     b = _book(book_id)
     ch = _chapter(b, n)
     if voices.designed_engine():
-        # Shouted or upset lines are read from a second sample designed that way: make those before they're reached.
-        styles = heuristic.line_styles(ch["segments"])
-        voice_of = {c["id"]: c["voice"] for c in b["characters"]}
-        designed.design_styles_ahead(sorted({(voice_of[s["speaker"]], styles[s["q"]]) for s in ch["segments"]
-                                             if s["kind"] == "dialogue" and s.get("speaker") in voice_of and s["q"] in styles}))
+        # Shouted or upset lines are read from a second sample made that way: make those before they're
+        # reached. The emotions add-on takes a minute or two over each, so the next chapter's too.
+        if emotions.active():
+            emotions.get_ready_later(b, [i for i in (n, n + 1) if i < len(b["chapters"])])
+        else:
+            designed.design_styles_ahead(sorted(_styles_needed(b, ch)))
     return ch
 
 

@@ -18,7 +18,8 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import heuristic, m4b, store, system, tts
+from . import emotions, heuristic, m4b, moods, store, system, tts
+from .lines import style_of
 
 RATE = 24000
 GAP_LINE, GAP_PARAGRAPH, GAP_TITLE, GAP_CHAPTER = 0.09, 0.32, 0.8, 1.5  # seconds
@@ -151,6 +152,8 @@ def _run(book_id: str) -> None:
         return _pcm(path)
 
     try:
+        if emotions.active():
+            emotions.get_ready(book, cancelled=lambda: job["cancel"], progress=lambda text: job.update(message=text))
         items = []  # (chapter index, text, voice settings, pause after, style, take)
         where = []  # (segment index or -1 for a heading, speaker id) for each item
         for ci, ch in enumerate(book["chapters"]):
@@ -159,13 +162,14 @@ def _run(book_id: str) -> None:
                 items.append((ci, heading, narrator, GAP_TITLE, "", 0))
                 where.append((-1, None))
             segs = ch["segments"]
-            styles = heuristic.line_styles(segs)
+            styles = moods.styles(book, segs)
             for i, seg in enumerate(segs):
                 nxt = segs[i + 1] if i + 1 < len(segs) else None
                 pause = GAP_CHAPTER if nxt is None else GAP_PARAGRAPH if nxt["para"] != seg["para"] else GAP_LINE
-                style = styles.get(seg["q"], "") if seg["kind"] == "dialogue" and seg.get("speaker") else ""
+                style = style_of(seg, styles)
                 items.append((ci, heuristic.as_said(segs, seg), store.voice_for(book, seg, ci), pause, style, seg.get("take", 0)))
                 where.append((i, seg.get("speaker") if seg["kind"] == "dialogue" else None))
+        started = time.monotonic()
         job.update(total=len(items), message="Making the audio…")
 
         caf = _Caf(work)

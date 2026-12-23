@@ -7,7 +7,7 @@ import re
 import threading
 from pathlib import Path
 
-from . import abbrev, designed, kokoro_tts, system
+from . import abbrev, designed, emotions, kokoro_tts, system
 
 AUDIO_VERSION = 3  # bump when the audio format changes; store.prepare() clears audio made the old way
 #                   3: designed lines fade out instead of stopping dead, and clipped ones are made again
@@ -72,6 +72,8 @@ def _resolve(text: str, voice: str, style: str) -> tuple[str, str, str]:
         voice = "kokoro:af_heart"  # designed voices were removed; keep reading with the next best
     if voice.startswith("kokoro:") and not kokoro_tts.installed():
         voice = system.default_voice()  # natural voices were removed; keep reading with a system voice
+    if style and designed.engine_of(voice) and emotions.active():
+        style = emotions.nearest(voice, style)
     if not (designed.supports(voice, style) or (style == "quiet" and voice.startswith("kokoro:"))):
         style = ""  # same audio as usual, so the same cached file
     if designed.engine_of(voice):

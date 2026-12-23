@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from . import designed, heuristic, lines, store, system
+from . import designed, emotions, lines, moods, store, system
 
 HOURS = 4
 WORDS_PER_HOUR = 9300  # about how fast the voices read: Dune is 205,000 words and about 22 hours
@@ -44,7 +44,7 @@ def plan(book: dict) -> list[dict]:
     words, out = 0, []
     for ci in range(first, len(book["chapters"])):
         segs = book["chapters"][ci]["segments"]
-        styles = heuristic.line_styles(segs)
+        styles = moods.styles(book, segs)
         for i, seg in enumerate(segs):
             where = lines.path(book, segs, seg, styles)
             ready = where.exists()
@@ -194,6 +194,11 @@ def _work() -> None:
             book = store.load(book_id)
         except KeyError:
             book = None
+        if book and enabled() and emotions.active() and not _on_battery():
+            # A line read in the usual voice is made again once its emotional sample is there: samples come first.
+            chapters = {l["chapter"] for l in plan(book)}
+            _state["state"] = "making"
+            emotions.get_ready(book, sorted(chapters), cancelled=lambda: _wanted != book_id or not enabled())
         wanted = [l for l in plan(book) if not l["behind"]] if book and enabled() else []
         todo = [l for l in wanted if not l["ready"] and (book_id, l["key"]) not in skipped]
         _state.update(book=book_id, done=sum(l["ready"] for l in wanted), total=len(wanted))

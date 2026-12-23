@@ -15,7 +15,7 @@ import json
 import re
 import zipfile
 
-from . import local_analyzer, store, voices
+from . import emotions, local_analyzer, moods, store, voices
 
 PART_WORDS = 70_000  # about 100k tokens with markup: fits a chat with room for the reply
 ACCENTS = local_analyzer.ACCENTS
@@ -62,6 +62,25 @@ Rules for the reply:
 - "narrator" has teller (author/character/storyteller) and gender (male/female/unknown); include it only if the listed narrator is wrong.
 - Leave out everything that is already right. If nothing needs changing, reply with "speakers": {{}}.
 """
+
+# Asked only where the voices can act (emotions.active). Put into the instructions by _instructions.
+MOODS_TASK = """7. Moods. You are also directing the actors. For every quotation that isn't said in an ordinary voice, give its mood and strength, from what is happening in the scene: the events, what the speaker is feeling, what was just said. "said" and "asked" tell you nothing; the situation does ("My son is dead," Paul said is sad). Judge the person speaking, not the listener: a cruel man gloating over a frightened prisoner is cold, not afraid.
+   Moods: tense (urgent, under pressure, arguing, in danger or action), shout (shouting, screaming), afraid (frightened, panicking), sad (grief, tears, despair, hurt), cold (threatening, contemptuous, icy anger), whisper (whispering, or speaking so as not to be overheard).
+   Strength: 1 = a trace of it in the voice, 2 = clearly, 3 = overwhelming.
+   Moods build up and fade: nobody goes from a shout to small talk in the next line unless something changes, so give the lines before and after a strong moment strength 1 or 2 as well, for everyone in the scene it affects. A shout usually fades through tense. But most lines in a novel are calm: leave those out, and don't colour ordinary talk.
+"""
+MOODS_FORMAT = """,
+  "moods": {"12": {"30": "tense 1", "31-33": "tense 2", "34": "shout 3", "35": "tense 1"}, "13": {}}"""
+MOODS_RULE = """- "moods" has an entry for EVERY chapter in this part, by its number in the line ids ({} if all of it is calm). Inside it, a quote number, or a run of them like "31-33" (all its quotes, whoever speaks), maps to a mood and strength. Unlike the rest of the reply this isn't only corrections: list every line that isn't calm.
+"""
+
+
+def _instructions(book: dict) -> str:
+    text = INSTRUCTIONS.format(book_id=book["id"], accents=", ".join(f'"{a}"' for a in ACCENTS))
+    if emotions.active():
+        for before, new in (("\nReply with ONE JSON", MOODS_TASK), ("\n}\n```", MOODS_FORMAT), ("- Leave out everything that is already right.", MOODS_RULE)):
+            text = text.replace(before, new + before, 1)
+    return text
 
 
 def _cast_table(book: dict) -> str:
@@ -111,7 +130,7 @@ def parts(book: dict) -> list[tuple[str, str]]:
         words += n
     if current:
         groups.append(current)
-    instructions = INSTRUCTIONS.format(book_id=book["id"], accents=", ".join(f'"{a}"' for a in ACCENTS))
+    instructions = _instructions(book)
     out = []
     for k, group in enumerate(groups, 1):
         head = (f"# {book['title']}: RealBook review, part {k} of {len(groups)} (chapters {group[0]}–{group[-1]})\n\n"
@@ -182,6 +201,35 @@ def _profile(raw: dict) -> dict:
     if out.get("manner") and not re.match(r"(with|in|like|as if|\w+ly)\b", out["manner"]):
         out["manner"] = f"with {out['manner']}"
     return out
+
+
+def _moods(book: dict, raw, skipped: list[str]) -> int:
+    """Keeps the moods in a reply: {"12": {"30": "tense 1", "31-33": "sad 2"}}. Returns the lines that have one."""
+    chapters: dict[int, dict[int, list]] = {}
+    for key, lines in (raw.items() if isinstance(raw, dict) else []):
+        if not str(key).isdigit() or int(key) >= len(book["chapters"]) or not isinstance(lines, dict):
+            skipped.append(f"moods of chapter {key}")
+            continue
+        quotes = {s["q"] for s in book["chapters"][int(key)]["segments"] if s["kind"] == "dialogue"}
+        got: dict[int, list] = {}
+        for where, how in lines.items():
+            # "31", "31-33", and "12:31" in case the AI repeats the chapter
+            at = re.fullmatch(r"(?:\d+:)?(\d+)(?:\s*[-–]\s*(?:\d+:)?(\d+))?", str(where).strip())
+            m = re.fullmatch(r"([a-z]+)\W*([1-3])?", " ".join(map(str, how)) if isinstance(how, list) else str(how).strip().lower())
+            hit = [q for q in quotes if int(at[1]) <= q <= int(at[2] or at[1])] if at else []
+            if not hit or not m or (m[1] not in moods.STYLE_OF and m[1] != "calm"):
+                skipped.append(f"mood {key}:{where} → {how}")
+                continue
+            for q in hit:
+                got.pop(q, None)
+                if m[1] != "calm":
+                    got[q] = [m[1], int(m[2] or 2)]
+        if lines and not got:
+            continue  # nothing in it could be used: not the same as a calm chapter
+        chapters[int(key)] = got
+    if chapters:
+        moods.keep_review(book, chapters)
+    return sum(map(len, chapters.values()))
 
 
 def apply(book: dict, text: str) -> dict:
@@ -286,10 +334,12 @@ def apply(book: dict, text: str) -> dict:
             c["later"] = sorted([st for st in c.get("later", []) if st["from"] != start] + [stage], key=lambda st: st["from"])
             older += 1
 
+    felt = _moods(book, data.get("moods"), skipped)
+
     store.recount_lines(book)
     voices.cast_book(book)
     import time
 
     book.setdefault("ai_done", {})["review"] = time.time()
-    return {"speakers": speakers, "characters": profiles, "added": added, "merged": merged, "said": len(said), "teller": narrator, "later": older, "skipped": skipped[:20],
+    return {"speakers": speakers, "characters": profiles, "added": added, "merged": merged, "said": len(said), "teller": narrator, "later": older, "moods": felt, "skipped": skipped[:20],
             "skipped_count": len(skipped)}

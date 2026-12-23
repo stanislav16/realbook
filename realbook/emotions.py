@@ -158,66 +158,111 @@ def prune(in_use: set[str]) -> None:
             f.unlink(missing_ok=True)
 
 
-def pairs(book: dict, chapters=None) -> list[tuple[str, str]]:
-    """The (voice, style) samples the book's lines need, in the order they're needed: those of these
-    chapters, or all. A mood a voice has only one line in, in the whole book, isn't worth one if there's
-    a sample close to it; and one line that's only a little moved isn't worth one at all."""
-    from . import designed, lines, moods
+def _asked(book: dict, seg: dict, chapter: int, styles: dict) -> tuple[str, str] | None:
+    """The voice and mood of a line that's acted, or None."""
+    from . import designed, lines
+
+    style = lines.style_of(seg, styles)
+    if not style or not _mood(style):
+        return None
+    voice = store.voice_for(book, seg, chapter)["voice"]
+    return (voice, style) if designed.engine_of(voice) else None
+
+
+def _counts(book: dict) -> dict[tuple[str, str], int]:
+    """How many lines each voice has in each mood, in the whole book."""
+    from . import moods
 
     count: dict[tuple[str, str], int] = {}
-    wanted: dict[tuple[str, str], None] = {}
     for ci, ch in enumerate(book["chapters"]):
         styles = moods.styles(book, ch["segments"])
         for seg in ch["segments"]:
-            style = lines.style_of(seg, styles)
-            if not style or not _mood(style):
-                continue
-            pair = (store.voice_for(book, seg, ci)["voice"], style)
-            if not designed.engine_of(pair[0]):
-                continue
-            count[pair] = count.get(pair, 0) + 1
-            if chapters is None or ci in chapters:
-                wanted.setdefault(pair)
+            if pair := _asked(book, seg, ci, styles):
+                count[pair] = count.get(pair, 0) + 1
+    return count
+
+
+def _worth(count: dict[tuple[str, str], int], voice: str, style: str) -> tuple[str, str] | None:
+    """The sample to make for a line. A mood a voice has only one line in, in the whole book, isn't worth
+    one if there's a sample close to it; and one line that's only a little moved isn't worth one at all."""
+    if count.get((voice, style), 0) < MIN_LINES:
+        other = next((s for s in _nearest(style) if count.get((voice, s), 0) >= MIN_LINES), None)
+        if other:
+            return voice, other
+        if style.endswith(MILD) or sum(count.get((voice, s), 0) for s in _nearest(style)) < MIN_LINES:
+            return None
+    return voice, style
+
+
+def pairs(book: dict, chapters=None) -> list[tuple[str, str]]:
+    """The (voice, style) samples the book's lines need, in the order they're needed: those of these
+    chapters, or all."""
+    from . import moods
+
+    count = _counts(book)
     out: dict[tuple[str, str], None] = {}
-    for voice, style in wanted:
-        if count[voice, style] < MIN_LINES:
-            other = next((s for s in _nearest(style) if count.get((voice, s), 0) >= MIN_LINES), None)
-            if other is None:
-                if style.endswith(MILD) or sum(count.get((voice, s), 0) for s in _nearest(style)) < MIN_LINES:
-                    continue
-                other = style
-            style = other
-        out.setdefault((voice, style))
+    for ci, ch in enumerate(book["chapters"]):
+        if chapters is not None and ci not in chapters:
+            continue
+        styles = moods.styles(book, ch["segments"])
+        for seg in ch["segments"]:
+            if (pair := _asked(book, seg, ci, styles)) and (sample := _worth(count, *pair)):
+                out.setdefault(sample)
     return list(out)
+
+
+def next_step(book: dict, places: list[tuple[int, int]], most: int) -> tuple[int, list[tuple[str, str]]]:
+    """How many of these lines (chapter, segment) can be made after making at most `most` samples, and
+    which samples: so the nearest lines don't wait for the samples of lines hours away."""
+    from . import moods
+
+    count = _counts(book)
+    need: dict[tuple[str, str], None] = {}
+    for n, (ci, i) in enumerate(places):
+        segs = book["chapters"][ci]["segments"]
+        pair = _asked(book, segs[i], ci, moods.styles(book, segs))
+        sample = pair and _worth(count, *pair)
+        if sample and sample not in need and _to_make(*sample):
+            if len(need) >= most:
+                return n, list(need)
+            need[sample] = None
+    return len(places), list(need)
 
 
 _lock = threading.Lock()
 _waiting: dict[tuple[str, str], None] = {}
+_first: set[tuple[str, str]] = set()  # of those waiting: someone needs them before the rest
 _done = threading.Condition(_lock)
 _making: set[tuple[str, str]] = set()
 _gave_up: set[tuple[str, str]] = set()  # couldn't be made this time (out of memory, say): not tried again until the next start
 _thread: threading.Thread | None = None
 
 
-def want(wanted: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Make these samples in the background. Returns those still to be made."""
+def _to_make(voice: str, style: str) -> bool:
+    return bool(_mood(style)) and (voice, style) not in _gave_up and not ready(voice, style) and not _failed(voice, style)
+
+
+def want(wanted: list[tuple[str, str]], first: bool = False) -> list[tuple[str, str]]:
+    """Make these samples in the background, before those already waiting if `first`. Returns those still to be made."""
     global _thread
     if not active():
         return []
-    todo = [p for p in wanted if _mood(p[1]) and p not in _gave_up and not ready(*p) and not _failed(*p)]
+    todo = [p for p in wanted if _to_make(*p)]
     with _lock:
         for p in todo:
             if p not in _making:
                 _waiting.setdefault(p)
+        if first:
+            _first.update(todo)
         if _waiting and _thread is None:
             _thread = threading.Thread(target=_run, daemon=True, name="emotions")
             _thread.start()
     return todo
 
 
-def prepare(wanted: list[tuple[str, str]], cancelled=lambda: False, progress=lambda left: None) -> None:
+def prepare(wanted: list[tuple[str, str]], cancelled=lambda: False, progress=lambda left: None, first: bool = False) -> None:
     """Make these samples and wait for them (for work nobody is listening to: exports, the iPhone's hours)."""
-    todo = set(want(wanted))
+    todo = set(want(wanted, first))
     with _done:
         while (left := todo & (_making | set(_waiting))) and not cancelled():
             progress(len(left))
@@ -241,11 +286,10 @@ _reading = threading.Lock()
 _later: set[tuple[str, int]] = set()
 
 
-def get_ready(book: dict, chapters=None, cancelled=lambda: False, progress=lambda text: None, wait: bool = True) -> None:
-    """Has the local AI read these chapters' moods (or all), then makes the samples they need."""
+def read_moods(book: dict, chapters: list[int], cancelled=lambda: False, progress=lambda text: None) -> None:
+    """Has the local AI read the moods of those of these chapters that haven't been."""
     from . import local_analyzer, moods
 
-    chapters = list(range(len(book["chapters"])) if chapters is None else chapters)
     todo = [c for c in chapters if moods.needs_reading(book, c)]
     for n, c in enumerate(todo, 1):
         with _reading:
@@ -260,6 +304,12 @@ def get_ready(book: dict, chapters=None, cancelled=lambda: False, progress=lambd
                     break
     if todo:
         _when_quiet(local_analyzer.unload)
+
+
+def get_ready(book: dict, chapters=None, cancelled=lambda: False, progress=lambda text: None, wait: bool = True) -> None:
+    """Has the local AI read these chapters' moods (or all), then makes the samples they need."""
+    chapters = list(range(len(book["chapters"])) if chapters is None else chapters)
+    read_moods(book, chapters, cancelled, progress)
     wanted = pairs(book, set(chapters))
     if wait:
         prepare(wanted, cancelled, lambda left: progress(f"Making the characters’ emotional samples… {left} left, about a minute each"))
@@ -287,12 +337,14 @@ def _run() -> None:
     global _thread
     while True:
         with _lock:
-            batch = list(_waiting)[:PER_RUN]
+            # On their own: a batch is only finished as a whole.
+            batch = ([p for p in _waiting if p in _first] or list(_waiting))[:PER_RUN]
             if not batch:
                 _thread = None
                 return
             for p in batch:
                 del _waiting[p]
+                _first.discard(p)
             _making.update(batch)
         try:
             _make(batch)

@@ -194,11 +194,6 @@ def _work() -> None:
             book = store.load(book_id)
         except KeyError:
             book = None
-        if book and enabled() and emotions.active() and not _on_battery():
-            # A line read in the usual voice is made again once its emotional sample is there: samples come first.
-            chapters = {l["chapter"] for l in plan(book)}
-            _state["state"] = "making"
-            emotions.get_ready(book, sorted(chapters), cancelled=lambda: _wanted != book_id or not enabled())
         wanted = [l for l in plan(book) if not l["behind"]] if book and enabled() else []
         todo = [l for l in wanted if not l["ready"] and (book_id, l["key"]) not in skipped]
         _state.update(book=book_id, done=sum(l["ready"] for l in wanted), total=len(wanted))
@@ -214,7 +209,22 @@ def _work() -> None:
             time.sleep(30)
             continue
         _state["state"] = "making"
-        for group in _groups(book, todo[:WINDOW]):
+        step = todo[:WINDOW]
+        if emotions.active():
+            # A line read in the usual voice is made again once its emotional sample is there, so samples
+            # come first: but only those of the next few lines, or nothing is saved for half an hour.
+            cancelled = lambda: _wanted != book_id or not enabled()
+            chapters = sorted({l["chapter"] for l in step})
+            unread = [c for c in chapters if moods.needs_reading(book, c)]
+            if unread:
+                emotions.read_moods(book, unread[:1], cancelled)
+                if not moods.needs_reading(book, unread[0]):
+                    continue  # its lines may be said differently now
+            n, samples = emotions.next_step(book, [(l["chapter"], l["segment"]) for l in step], emotions.PER_RUN)
+            step = step[:n]
+            if samples:
+                emotions.prepare(samples, cancelled, first=True)
+        for group in _groups(book, step):
             if _wanted != book_id or not enabled():
                 break
             system.keep_awake()

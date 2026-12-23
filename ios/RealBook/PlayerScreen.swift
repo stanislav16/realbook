@@ -207,6 +207,7 @@ struct PlayerScreen: View {
                     Button("Previous Line", systemImage: "backward.end") { player.previousLine() }
                     Button("Next Line", systemImage: "forward.end") { player.nextLine() }
                 }
+                MarkReadButton(book: library.remoteBook(bookID)) { if player.playing { player.toggle() } }
                 Divider()
                 Button("Cast", systemImage: "person.2") { sheet = .cast }
                 Button("Text Size & Theme", systemImage: "textformat.size") { sheet = .look }

@@ -76,9 +76,10 @@ final class AppModel {
         var cover: String?
         var progress: Double
         var finished: Bool?
+        var read: Bool?  // marked as read by hand
         var position: MacPosition
 
-        static func == (a: Book, b: Book) -> Bool { a.id == b.id && a.progress == b.progress && a.title == b.title && a.cover == b.cover }
+        static func == (a: Book, b: Book) -> Bool { a.id == b.id && a.progress == b.progress && a.finished == b.finished && a.read == b.read && a.title == b.title && a.cover == b.cover }
         func hash(into h: inout Hasher) { h.combine(id) }
     }
 
@@ -219,6 +220,20 @@ final class AppModel {
             } catch {
                 say(error.localizedDescription, seconds: 6)
             }
+        }
+    }
+
+    /// Finished, though not at its very end: a glossary or notes nobody wants to listen to.
+    func mark(_ book: Book, read: Bool) {
+        guard let api else { return }
+        Task {
+            do {
+                _ = try await api.data("api/books/\(book.id)/read", method: "PUT", json: ["read": read])
+                say(read ? "“\(book.title)” is marked as read" : "“\(book.title)” is no longer marked as read")
+            } catch {
+                say(error.localizedDescription, seconds: 6)
+            }
+            await refreshBooks()
         }
     }
 

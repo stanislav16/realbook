@@ -24,6 +24,7 @@ final class Library {
     @ObservationIgnored var copyChanging: ((String) -> Void)?
     @ObservationIgnored var copyChanged: ((String) -> Void)?
     private var unsent = Set(UserDefaults.standard.stringArray(forKey: "unsentPositions") ?? [])  // listened to away from the Mac
+    private var unsentRead = UserDefaults.standard.dictionary(forKey: "unsentRead") as? [String: Bool] ?? [:]  // marked away from the Mac
     private static let remoteFile = folder.deletingLastPathComponent().appendingPathComponent("remote.json")
 
     static let folder: URL = {
@@ -178,6 +179,35 @@ final class Library {
         }
     }
 
+    // MARK: - marked as read
+
+    /// Marks a book as read, or not, wherever the reader is in it. Away from the Mac, it's told later.
+    func mark(_ id: String, read: Bool) {
+        guard let i = remote.firstIndex(where: { $0.id == id }) else { return }
+        remote[i].read = read
+        remote[i].finished = read
+        saveRemote()
+        setUnsentRead(id, read)
+        keepCurrent()  // the next hours of another book, if this was the one being saved
+        Task { await sync() }
+    }
+
+    private func setUnsentRead(_ id: String, _ read: Bool?) {
+        unsentRead[id] = read
+        UserDefaults.standard.set(unsentRead, forKey: "unsentRead")
+    }
+
+    private func sendRead() async throws {
+        for (id, read) in unsentRead {
+            do {
+                try await mac.mark(read: read, book: id)
+            } catch MacError.refused {
+                // that book is gone from the Mac
+            }
+            if unsentRead[id] == read { setUnsentRead(id, nil) }
+        }
+    }
+
     /// Sends this iPhone's newer positions to the Mac and takes the Mac's newer ones. Returns the ids
     /// of books whose position moved here.
     @discardableResult
@@ -185,6 +215,7 @@ final class Library {
         guard paired else { return [] }
         do {
             try await sendPositions()
+            try await sendRead()
             remote = try await mac.books()
             saveRemote()
             reachable = true
@@ -225,9 +256,14 @@ final class Library {
 
     /// Saves the next hours of the book being listened to, or else of the one listened to last.
     private func keepCurrent() {
-        let latest = remote.filter { ($0.position.updated ?? 0) > 0 }.max { ($0.position.updated ?? 0) < ($1.position.updated ?? 0) }
-        guard let id = listening ?? latest?.id, remoteBook(id)?.finished != true else { return }
-        keep(id)
+        let latest = remote.filter { ($0.position.updated ?? 0) > 0 && $0.finished != true }.max { ($0.position.updated ?? 0) < ($1.position.updated ?? 0) }
+        let current = listening.flatMap { remoteBook($0)?.finished == true ? nil : $0 }
+        if let id = current ?? latest?.id {
+            keep(id)
+        } else {
+            keeping?.task.cancel()
+            keeping = nil
+        }
     }
 
     /// While the app is awake: asks the Mac what's ready and saves it. Books with an offline copy don't need it.

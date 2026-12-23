@@ -91,7 +91,8 @@ def summary(b: dict) -> dict:
         "opened": b.get("opened", 0), "analyzer": b["analyzer"], "chapters": len(b["chapters"]),
         "characters": len(b["characters"]), "position": pos, "cover": b.get("cover"),
         "progress": round(done / total, 4),
-        "finished": pos["chapter"] == len(sizes) - 1 and pos["segment"] >= sizes[-1] - 1 if sizes else False,
+        "read": bool(b.get("read")),  # marked by hand, wherever the reader is
+        "finished": bool(b.get("read") or (sizes and pos["chapter"] == len(sizes) - 1 and pos["segment"] >= sizes[-1] - 1)),
     }
 
 
@@ -160,11 +161,21 @@ def update_source(book_id: str, filename: str, data: bytes) -> dict:
             book["chapters"], book["quote_style"] = chapters, style
             apply_analysis(book, heuristic.analyze(chapters), "heuristic")
             book["position"] = _position_at(chapters, progress)
+            if book.get("read"):
+                book["read"]["chapter"] = book["position"]["chapter"]
         book["title"] = imported.title or book["title"]
         book["author"] = imported.author or book["author"]
         _store_files(book, filename, data, imported)
         save(book)
     return {**summary(book), "kept_text": same}
+
+
+def mark_read(book: dict, read: bool) -> None:
+    """Marked as read by hand: finished, though the reader isn't at its very end (a glossary, notes…)."""
+    if read:
+        book["read"] = {"at": time.time(), "chapter": book.get("position", {}).get("chapter", 0)}
+    else:
+        book.pop("read", None)
 
 
 def _position_at(chapters: list[dict], fraction: float) -> dict:

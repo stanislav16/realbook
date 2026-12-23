@@ -338,6 +338,8 @@ function bookTile(b) {
       { label: "Book Info…", action: () => bookInfo(b) },
       { label: "Update from File…", action: () => updateFromFile(b) },
       S.config.export ? { label: "Export Audiobook…", action: () => exportBook(b) } : null,
+      b.read ? { label: "Mark as Unread", action: () => markRead(b, false) }
+        : b.finished ? null : { label: "Mark as Read", action: () => markRead(b, true) },
       "-",
       { label: "Remove Book…", danger: true, action: () => removeBook(b) },
     ]);
@@ -345,6 +347,12 @@ function bookTile(b) {
   return el("div", { class: "tile", title: b.author ? `${b.title} by ${b.author}` : b.title },
     el("button", { class: "cover", onclick: () => openBook(b.id) }, coverEl(b)),
     el("div", { class: "tile-meta" }, status, more));
+}
+
+async function markRead(b, read) {
+  await api(`/api/books/${b.id}/read`, { method: "PUT", json: { read } });
+  S.books = await api("/api/books");
+  renderLibrary();
 }
 
 function bookInfo(b) {

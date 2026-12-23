@@ -123,6 +123,7 @@ struct LibraryScreen: View {
                 Menu {
                     Button("Book Info…") { info = book }
                     Button("Update from File…") { model.updateFromFile(book) }
+                    MarkReadButton(book: book)
                     if model.canExport {
                         Button("Export Audiobook…") {
                             model.exportOnOpen = true
@@ -136,6 +137,24 @@ struct LibraryScreen: View {
                 }
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(GlassButton())
                 .fixedSize()
+            }
+        }
+    }
+}
+
+/// Mark as Read, or take the mark away. Nothing for a book listened to its very end.
+struct MarkReadButton: View {
+    @Environment(AppModel.self) private var model
+    let book: AppModel.Book
+    var before: () -> Void = {}
+
+    var body: some View {
+        if book.read == true {
+            Button("Mark as Unread", systemImage: "circle") { model.mark(book, read: false) }
+        } else if book.finished != true {
+            Button("Mark as Read", systemImage: "checkmark.circle") {
+                before()
+                model.mark(book, read: true)
             }
         }
     }

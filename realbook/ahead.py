@@ -38,7 +38,9 @@ def enabled() -> bool:
 
 def plan(book: dict) -> list[dict]:
     """The lines to keep, in order: the next HOURS from where the reader is, and the lines of this
-    chapter before it that are already made (to go back over them)."""
+    chapter before it that are already made (to go back over them). None once it's marked as read."""
+    if book.get("read"):
+        return []
     at = book.get("position") or {}
     first, line = at.get("chapter", 0), at.get("segment", 0)
     words, out = 0, []
@@ -196,7 +198,7 @@ def _work() -> None:
             book = None
         wanted = [l for l in plan(book) if not l["behind"]] if book and enabled() else []
         todo = [l for l in wanted if not l["ready"] and (book_id, l["key"]) not in skipped]
-        _state.update(book=book_id, done=sum(l["ready"] for l in wanted), total=len(wanted))
+        _state.update(book=None if book and book.get("read") else book_id, done=sum(l["ready"] for l in wanted), total=len(wanted))
         if not todo or fails >= 3:
             with _lock:
                 if book_id == _wanted:  # nobody asked for another book meanwhile
@@ -213,7 +215,7 @@ def _work() -> None:
         if emotions.active():
             # A line read in the usual voice is made again once its emotional sample is there, so samples
             # come first: but only those of the next few lines, or nothing is saved for half an hour.
-            cancelled = lambda: _wanted != book_id or not enabled()
+            cancelled = lambda: _wanted != book_id or not enabled() or bool(book.get("read"))
             chapters = sorted({l["chapter"] for l in step})
             unread = [c for c in chapters if moods.needs_reading(book, c)]
             if unread:
@@ -225,7 +227,7 @@ def _work() -> None:
             if samples:
                 emotions.prepare(samples, cancelled, first=True)
         for group in _groups(book, step):
-            if _wanted != book_id or not enabled():
+            if _wanted != book_id or not enabled() or book.get("read"):
                 break
             system.keep_awake()
             failed = _make(book, group)

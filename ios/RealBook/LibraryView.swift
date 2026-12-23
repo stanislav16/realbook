@@ -43,7 +43,7 @@ struct LibraryView: View {
     /// The book to carry on with: the one playing, else the one listened to last.
     private var current: ShelfBook? {
         let books = shelf
-        if let id = player.bookID, let b = books.first(where: { $0.id == id }) { return b }
+        if let id = player.bookID, let b = books.first(where: { $0.id == id }), !b.finished { return b }
         return books.filter(\.started).max { $0.lastListened < $1.lastListened }
     }
 
@@ -161,6 +161,7 @@ struct LibraryView: View {
                 }
             }
         }
+        MarkReadButton(book: book.remote)
         if book.local != nil {
             Button("Remove from iPhone", systemImage: "trash", role: .destructive) { library.remove(book.id) }
         }
@@ -187,6 +188,26 @@ struct LibraryView: View {
                  : "Your Mac isn't near. You can keep listening to what's saved on this iPhone.")
         }
         .font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
+/// Mark as Read, or take the mark away. Nothing for a book listened to its very end.
+struct MarkReadButton: View {
+    @Environment(Library.self) private var library
+    let book: RemoteBook?
+    var before: () -> Void = {}
+
+    var body: some View {
+        if let book {
+            if book.read == true {
+                Button("Mark as Unread", systemImage: "circle") { library.mark(book.id, read: false) }
+            } else if book.finished != true {
+                Button("Mark as Read", systemImage: "checkmark.circle") {
+                    before()
+                    library.mark(book.id, read: true)
+                }
+            }
+        }
     }
 }
 

@@ -102,6 +102,10 @@ struct ReaderScreen: View {
                 Button("Cast", systemImage: "person.2") { panel = panel == .cast ? nil : .cast }
                 Button("Text Size & Theme…", systemImage: "textformat.size") { showLook = true }
                 Button("Pronunciations…", systemImage: "character.bubble") { pronouncing = true }
+                if let book = model.books.first(where: { $0.id == reader.id }) {
+                    Divider()
+                    MarkReadButton(book: book) { reader.pause() }
+                }
                 if model.canExport {
                     Divider()
                     Button("Export Audiobook…", systemImage: "square.and.arrow.up") { exporting = true }

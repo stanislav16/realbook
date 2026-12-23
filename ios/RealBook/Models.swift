@@ -30,6 +30,7 @@ struct RemoteBook: Codable, Identifiable {
     var position: MacPosition
     var progress: Double
     var finished: Bool?
+    var read: Bool?  // marked as read by hand
     var opened: Double?
     var chapters: Int?
     var export: Export

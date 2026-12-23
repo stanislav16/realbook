@@ -329,8 +329,24 @@ def set_position(book_id: str, pos: Position):
             return {"ok": False, "position": b["position"]}
         b["position"] = {**pos.model_dump(), "updated": when}
         b["opened"] = max(b.get("opened", 0), when)
+        if b.get("read") and pos.chapter < b["read"]["chapter"]:
+            store.mark_read(b, False)  # listening to it again, from an earlier chapter
         store.save(b)
     return {"ok": True, "position": b["position"]}
+
+
+class Read(BaseModel):
+    read: bool
+
+
+@app.put("/api/books/{book_id}/read")
+def set_read(book_id: str, r: Read):
+    """Mark a book as read, or not, wherever the reader is in it."""
+    b = _book(book_id)
+    with store.lock(book_id):
+        store.mark_read(b, r.read)
+        store.save(b)
+    return store.summary(b)
 
 
 @app.get("/api/books/{book_id}/cover")

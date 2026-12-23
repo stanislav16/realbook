@@ -223,6 +223,10 @@ final class MacClient {
         try JSONDecoder().decode(MacBook.self, from: await data("api/books/\(id)"))
     }
 
+    func mark(read: Bool, book id: String) async throws {
+        _ = try await data("api/books/\(id)/read", method: "PUT", body: JSONEncoder().encode(["read": read]))
+    }
+
     /// What to save for listening away from the Mac; asks it to make the next hours too.
     func ahead(_ id: String) async throws -> Kept.Manifest {
         try JSONDecoder().decode(Kept.Manifest.self, from: await data("api/books/\(id)/ahead", method: "POST", timeout: 30))

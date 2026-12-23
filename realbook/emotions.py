@@ -265,6 +265,7 @@ def prepare(wanted: list[tuple[str, str]], cancelled=lambda: False, progress=lam
     todo = set(want(wanted, first))
     with _done:
         while (left := todo & (_making | set(_waiting))) and not cancelled():
+            system.keep_awake()  # nobody may be at the computer, and asleep it makes nothing
             progress(len(left))
             _done.wait(1)
 
@@ -298,7 +299,7 @@ def read_moods(book: dict, chapters: list[int], cancelled=lambda: False, progres
             progress(f"Reading the moods of the scenes… chapter {n} of {len(todo)}")
             if moods.needs_reading(book, c):  # not read by someone else meanwhile
                 try:
-                    moods.read(book, c, _when_quiet)
+                    moods.read(book, c, lambda fn, *args: (system.keep_awake(), _when_quiet(fn, *args))[1])
                 except Exception:
                     log.exception("Couldn't read the moods of chapter %d", c)
                     break

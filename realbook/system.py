@@ -193,21 +193,19 @@ def open_voice_settings() -> bool:
 
 # ----------------------------------------------------------------- staying awake
 
-_awake: subprocess.Popen | None = None
 _awake_until = 0.0
 
 
 def keep_awake(seconds: int = 600) -> None:
     """Stop the computer going to sleep for a while (refreshed while another device is listening)."""
-    global _awake, _awake_until
+    global _awake_until
     if time.monotonic() < _awake_until - seconds / 2:
         return
     _awake_until = time.monotonic() + seconds
     if MAC:
-        if _awake is not None and _awake.poll() is None:
-            _awake.terminate()
+        # The one before ends by itself: stopping it first leaves a moment in which an idle Mac goes to sleep.
         # -w: it ends with this app, or the Mac stays awake and the Dock shows the app as still running.
-        _awake = popen(["caffeinate", "-i", "-t", str(seconds), "-w", str(os.getpid())])
+        popen(["caffeinate", "-i", "-t", str(seconds), "-w", str(os.getpid())])
     elif WINDOWS:
         threading.Thread(target=_windows_awake, daemon=True).start()
 

@@ -147,6 +147,7 @@ def _run(book_id: str) -> None:
     def render(text: str, v: dict, style: str, take: int) -> bytes:
         if job["cancel"]:
             raise Cancelled
+        system.keep_awake()
         # Not urgent: if someone is listening at the same time, their lines go first.
         path = tts.synthesize(audio, store.spoken(book, text), v["voice"], v["rate"], v.get("pitch_shift", 0), urgent=False, style=style, take=take)
         return _pcm(path)

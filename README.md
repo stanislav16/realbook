@@ -43,7 +43,7 @@ uv run realbook-web   # the same UI in your browser at http://127.0.0.1:8765
 
 ## Using it
 
-- **Library:** Reading Now, All Books and Finished in the sidebar. Covers come from the EPUB; books without one get a generated cover. Each book's ••• menu has Book Info, Update from File… (re-reads the cover and chapter names from the book's file and keeps your place) and Remove.
+- **Library:** Reading Now, All Books and Finished in the sidebar. Covers come from the EPUB; books without one get a generated cover. Each book's ••• menu has Book Info, Mark as Read (to finish a book before its glossary or notes), Update from File… (re-reads the cover and chapter names from the book's file and keeps your place) and Remove.
 - **Books from Apple Books:** drag a book out of Apple Books onto the Desktop, then add it (or use it in Update from File…). Apple Books exports EPUBs as folders; RealBook reads those. Books bought in the Apple Books store are copy-protected and can't be read.
 - **Reader:** **Aa** sets the theme (Original, Paper, Sepia, Gray, Night), font, text size, justification, and whether dialogue is coloured by character. The list button shows the table of contents; the people button shows the cast.
 - **Menu bar (Mac):** RealBook → Settings… (⌘,) and Find Voice Models…, File → Add Book… (⌘O) and Library (⌘L), Playback → Next/Previous Chapter (⌘→/⌘←), Book → Show Contents (⌘1) / Show Cast (⌘2) / Export Audiobook…. On Windows, Settings and Find Voice Models are in the File menu.

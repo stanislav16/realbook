@@ -764,11 +764,21 @@ def line_styles(segments: list[dict]) -> dict[int, str]:
     return styles
 
 
+# Words quoted inside a sentence, with the marks around them: the way you say ‘Harkonnen,’ here.
+QUOTED = re.compile(r"(?<=[\w’')—–-] )(?:“((?:[^“”!?….]|\.(?!\s)){1,90}?)”|‘((?:[^‘’!?….]|\.(?!\s)|’(?=\w)){1,90}?)’|\"((?:[^\"!?….]|\.(?!\s)){1,90}?)\")(?!\w)")
+
+
+def without_marks(text: str) -> str:
+    """The voices pause at quotation marks, as if reading out a title (up to 0.4 s, where the same
+    sentence without them has no pause at all), so they don't see those around a few words of a sentence."""
+    return QUOTED.sub(lambda m: next(g for g in m.groups() if g), text)
+
+
 def as_said(segments: list[dict], seg: dict) -> str:
     """A line's text as its voice should read it. A quote cut off by its speech tag ends in a comma
     (“That’s the one,” Paul said.), which voices can read as unfinished, rising like a question; it's
     read with a full stop, unless the sentence goes on after the tag (“If you,” he said, “come here.”)."""
-    text = seg["text"]
+    text = without_marks(seg["text"])
     if seg["kind"] != "dialogue" or not seg.get("speaker") or not text.rstrip().endswith(","):
         return text
     later = [s for s in segments if s["id"] > seg["id"] and s["kind"] == "dialogue"]

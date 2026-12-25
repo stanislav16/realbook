@@ -214,6 +214,7 @@ def recast_all() -> None:
 
 
 SEGMENTS_VERSION = 2  # bump when segmentation rules change; prepare() re-chunks existing books
+QUOTED_VERSION = 1  # bump when what counts as words quoted inside a sentence changes (segmenter.in_sentence)
 PROFILE_VERSION = 2  # bump when the free analyzer's voice profiling changes; prepare() re-profiles books
 CAST_VERSION = 5  # bump when voice descriptions or design settings change; prepare() re-casts every book
 #                   5: neutral delivery, no manners in descriptions
@@ -354,6 +355,62 @@ def rechunk(book: dict) -> None:
             pos["segment"] = moved.get(pos["segment"], 0)
 
 
+def join_quoted_words(book: dict) -> bool:
+    """Puts words quoted inside a sentence, which used to be lines of their own, back into the narrator's
+    sentence. Quotes given to a character stay theirs. Quote numbers don't change, so speakers and moods
+    stay with their lines, and the reading position stays at the same words."""
+    from . import moods
+
+    pos = book.get("position", {"chapter": 0, "segment": 0})
+    left, right = "‘’" if book.get("quote_style") == "single" else "“”"
+    changed = False
+    for ci, ch in enumerate(book["chapters"]):
+        old, runs = ch["segments"], []  # runs: lines that become one stretch of text, as [(old line, its text)]
+        joined = False
+        for i, s in enumerate(old):
+            prev, nxt = old[i - 1] if i else None, old[i + 1] if i + 1 < len(old) else None
+            inside = (s["kind"] == "dialogue" and not s.get("speaker") and not s["cont"]
+                      and prev and prev["kind"] == "narration" and prev["para"] == s["para"]
+                      and not (nxt and nxt["q"] == s["q"])
+                      and segmenter.in_sentence(prev["text"], s["text"], nxt["text"] if nxt and nxt["kind"] == "narration" and nxt["para"] == s["para"] else "",
+                                                narrators=bool(s.get("by_hand"))))  # set to the narrator, by a review or in the app
+            if inside:
+                runs[-1].append((s, f" {left}{s['text']}{right}"))
+                joined = True
+            elif (runs and s["kind"] == "narration" and runs[-1][-1][0]["para"] == s["para"]
+                  and (runs[-1][-1][0]["kind"] == "narration" or len(runs[-1]) > 1)):
+                runs[-1].append((s, ("" if re.match(r"[,.;:!?)’”]", s["text"]) else " ") + s["text"]))
+            else:
+                runs.append([(s, s["text"])])
+        if not joined:
+            continue
+        new, moved = [], {}
+        for run in runs:
+            if all(s["kind"] == run[0][0]["kind"] for s, _ in run):  # nothing joined here: as it was
+                for s, _ in run:
+                    moved[s["id"]] = len(new)
+                    new.append({**s, "id": len(new)})
+                continue
+            starts, at = [], 0
+            for s, text in run:
+                starts.append((s["id"], at + len(text) - len(text.lstrip())))
+                at += len(text)
+            first, at = len(new), 0
+            begins = []
+            for piece in segmenter._chunks("".join(text for _, text in run)):
+                begins.append(at)
+                new.append({**run[0][0], "id": len(new), "text": piece})
+                at += len(piece) + 1
+            for sid, start in starts:
+                moved[sid] = first + max(k for k, b in enumerate(begins) if b <= start)
+        ch["segments"] = new
+        moods.same_scene(book, ci, old)
+        if ci == pos.get("chapter"):
+            pos["segment"] = moved.get(pos["segment"], 0)
+        changed = True
+    return changed
+
+
 def prepare() -> None:
     """Bring older libraries up to date: current segmentation rules, and audio in the current format."""
     from . import tts
@@ -404,15 +461,22 @@ def prepare() -> None:
         designed.prune(in_use)  # the voices replaced by this re-cast
         values["cast_version"] = CAST_VERSION
         save_settings(values)
-    if values.get("segments_version", 1) >= SEGMENTS_VERSION:
-        return
-    for s in list_books():
-        book = load(s["id"])
-        with lock(book["id"]):
-            rechunk(book)
-            save(book)
-    values["segments_version"] = SEGMENTS_VERSION
-    save_settings(values)
+    if values.get("segments_version", 1) < SEGMENTS_VERSION:
+        for s in list_books():
+            book = load(s["id"])
+            with lock(book["id"]):
+                rechunk(book)
+                save(book)
+        values["segments_version"] = SEGMENTS_VERSION
+        save_settings(values)
+    if values.get("quoted_version", 0) < QUOTED_VERSION:
+        for s in list_books():
+            book = load(s["id"])
+            with lock(book["id"]):
+                if join_quoted_words(book):
+                    save(book)
+        values["quoted_version"] = QUOTED_VERSION
+        save_settings(values)
 
 
 def clean_pronunciations(raw: dict) -> dict[str, str]:

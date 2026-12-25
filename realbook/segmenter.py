@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from .abbrev import ENDS_WITH_ABBREVIATION
+from .heuristic import SPEECH_VERBS
 
 MAX_SEGMENT_CHARS = 320
 SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”’']?\s+(?=[\"“‘'(]?[A-Z0-9])")
@@ -91,6 +92,31 @@ def _chunks(text: str) -> list[str]:
     return out
 
 
+# A word or a name in quotation marks inside a sentence (he called her “the Mouse” again) is part of
+# that sentence, not something said. Cut out as a line of its own, it left half a second or more of
+# silence on both sides, like the title of a book being read out.
+QUOTED_WORDS = 12
+_VERB = "(?:%s)" % "|".join(SPEECH_VERBS)
+_VERB_BEFORE = re.compile(r"\b(?!called\b)%s(?:\s+\w+ly)?$" % _VERB, re.IGNORECASE)  # a place called “Sietch Tabr”
+_TAG_NEXT = re.compile(r"(?:\w+\s+){0,2}%s\b" % _VERB, re.IGNORECASE)
+_LEADS_ON = re.compile(r"\b(?:called|named|labell?ed|titled|entitled|words?|terms?|phrase|names?|an?|the|of|as|his|her|its|their|"
+                       r"my|our|your|by|for|from|in|to|or|and|with|was|were|is|are|means?|meant)$", re.IGNORECASE)
+
+
+def in_sentence(before: str, quote: str, after: str, narrators: bool = False) -> bool:
+    """Whether a quote is only some words of the narrator's sentence, given the text around it in its
+    paragraph. `narrators`: it's known that nobody in the book says it."""
+    before, quote, after = before.rstrip(), quote.strip(), after.lstrip()
+    if not re.search(r"[\w’')]$", before) or len(quote.split()) > QUOTED_WORDS or re.search(r"[!?…—–-]$|[.!?…]\s|\.\.", quote):
+        return False
+    goes_on = after[:1].islower() or after[:1] in tuple(",;:)")
+    if goes_on and _TAG_NEXT.match(after):
+        return False  # “Come here” he said
+    if _VERB_BEFORE.search(before):  # he said “idiot” to him; but not: he said “Come here” and left
+        return goes_on and (narrators or quote[:1].islower() and len(quote.split()) <= 3)
+    return narrators or goes_on or quote[:1].islower() or bool(_LEADS_ON.search(before))
+
+
 def _speakable(s: str) -> bool:
     return any(ch.isalnum() for ch in s)
 
@@ -148,7 +174,11 @@ def segment_chapter(text: str, style: str) -> list[dict]:
         spans, left_open = quote_spans(p, style)
         cursor = 0
         first_quote = True
-        for start, end in spans:
+        for n, (start, end) in enumerate(spans):
+            closed = end - start >= 2 and _ends_quote(p, end - 1, style)
+            upto = spans[n + 1][0] if n + 1 < len(spans) else len(p)
+            if closed and not (prev_open and first_quote) and in_sentence(p[cursor:start], p[start + 1:end - 1], p[end:upto]):
+                continue  # stays in the narrator's sentence, with its marks
             pieces.append(("narration", p[cursor:start], False, None))
             inner = p[start + 1 : end - 1] if end - start >= 2 and _ends_quote(p, end - 1, style) else p[start + 1 : end]
             pieces.append(("dialogue", inner, prev_open and first_quote, None))

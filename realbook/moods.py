@@ -96,6 +96,14 @@ def _save(book_id: str, chapters: dict[int, dict]) -> None:
         tmp.replace(path)
 
 
+def same_scene(book: dict, chapter: int, before: list[dict]) -> None:
+    """The chapter's lines were only split differently (from `before`): what was read of it still holds."""
+    now = book["chapters"][chapter]["segments"]
+    saved = _all(book["id"]).get(str(chapter))
+    if saved and (sign := {_words(before): _words(now)} if saved.get("by") == "review" else {_sign(before): _sign(now)}).get(saved["sign"]):
+        _save(book["id"], {chapter: {**saved, "sign": sign[saved["sign"]]}})
+
+
 def keep_review(book: dict, chapters: dict[int, dict[int, list]]) -> None:
     """Keeps a stronger AI's moods for these chapters: {chapter: {quote: [mood, strength]}}, calm lines left out."""
     _save(book["id"], {c: {"by": "review", "sign": _words(book["chapters"][c]["segments"]), "lines": lines}

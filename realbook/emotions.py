@@ -90,8 +90,12 @@ def _index() -> Path:
     return home() / "index-tts"
 
 
+def enough_memory() -> bool:
+    return system.MAC and os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >= MIN_MEMORY
+
+
 def installed() -> bool:
-    if not system.MAC or os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") < MIN_MEMORY:
+    if not enough_memory():
         return False
     return _python().exists() and all((_index() / "checkpoints" / f).exists() for f in ("gpt.pth", "s2mel.pth", "hf_cache"))
 
@@ -272,9 +276,11 @@ def prepare(wanted: list[tuple[str, str]], cancelled=lambda: False, progress=lam
 
 def status() -> dict:
     """For Settings."""
+    from . import emotions_setup
+
     with _lock:
         making = len(_making) + len(_waiting)
-    return {"installed": installed(), "enabled": active(), "making": making}
+    return {**emotions_setup.status(), "installed": installed(), "enabled": active(), "making": making}
 
 
 def set_enabled(on: bool) -> None:

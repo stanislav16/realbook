@@ -210,6 +210,7 @@ struct SettingsScreen: View {
     @State private var key = ""
     @State private var problem: String?
     @State private var finder = false
+    @State private var agreeing = false
 
     private var c: [String: Any] { model.config }
     private var kokoro: [String: Any] { c["kokoro"] as? [String: Any] ?? [:] }
@@ -241,6 +242,7 @@ struct SettingsScreen: View {
                          : "They shout, plead, threaten and whisper where the book says so. Each character’s first time takes about a minute to make, in the background.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if emotions["installed"] as? Bool != true && emotions["supported"] as? Bool == true && qwen["installed"] as? Bool == true { emotionsOffer }
                 Button("Find Voice Models…") { finder = true }
                 LabeledContent("More Mac voices") {
                     Button("Open VoiceOver Utility") { post("api/open-voice-settings") }
@@ -267,13 +269,17 @@ struct SettingsScreen: View {
         .formStyle(.grouped)
         .frame(width: 560, height: 520)
         .sheet(isPresented: $finder) { ModelFinder().environment(model) }
+        .sheet(isPresented: $agreeing) {
+            EmotionsTerms(licence: emotions["licence"] as? String ?? "") { post("api/emotions/install", json: ["agree": true]) }
+        }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: .init("debugFinder"))) { _ in finder = true }
+        .onReceive(NotificationCenter.default.publisher(for: .init("debugEmotions"))) { _ in agreeing = true }
         #endif
         .task {
             while !Task.isCancelled {
                 await model.refreshConfig()
-                try? await Task.sleep(for: .seconds(kokoro["state"] as? String == "downloading" || qwen["state"] as? String == "downloading" ? 1 : 5))
+                try? await Task.sleep(for: .seconds(kokoro["state"] as? String == "downloading" || qwen["state"] as? String == "downloading" || emotions["state"] as? String == "downloading" ? 1 : 5))
             }
         }
     }
@@ -290,10 +296,32 @@ struct SettingsScreen: View {
         }
     }
 
-    private func post(_ path: String) {
+    /// The emotions add-on: a big download from its makers, whose terms come first.
+    @ViewBuilder private var emotionsOffer: some View {
+        let downloading = emotions["state"] as? String == "downloading"
+        VStack(alignment: .leading, spacing: 6) {
+            Text("With emotions, characters shout, plead, threaten and whisper where the book says so. For designed voices. One-time download of \(String(format: "%.1f GB", (emotions["bytes"] as? Double ?? 0) / 1e9)).")
+                .font(.callout).foregroundStyle(.secondary)
+            if downloading {
+                ProgressView(value: emotions["progress"] as? Double ?? 0)
+                HStack {
+                    Text(emotions["message"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Stop") { post("api/emotions/stop") }
+                }
+            } else {
+                Button(emotions["started"] as? Bool == true ? "Continue Download…" : "Download Emotions…") { agreeing = true }
+                if emotions["state"] as? String == "error" {
+                    Text(emotions["message"] as? String ?? "").font(.caption).foregroundStyle(.red)
+                }
+            }
+        }
+    }
+
+    private func post(_ path: String, json: [String: Any]? = nil) {
         guard let api = model.api else { return }
         Task {
-            do { try await api.data(path, method: "POST") } catch { problem = error.localizedDescription }
+            do { _ = try await api.data(path, method: "POST", json: json); problem = nil } catch { problem = error.localizedDescription }
             await model.refreshConfig()
         }
     }
@@ -309,6 +337,39 @@ struct SettingsScreen: View {
                 problem = error.localizedDescription
             }
         }
+    }
+}
+
+/// What someone agrees to before the emotions add-on is downloaded from its makers.
+struct EmotionsTerms: View {
+    let licence: String
+    let agreed: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Before you download emotions").font(.headline)
+            Text("Emotions are made by IndexTTS2, a speech model by bilibili. RealBook downloads it for you from its makers’ own pages. It isn’t part of RealBook, and has its own terms:")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("• Personal, non-commercial use only. One of the models it needs, MaskGCT, is licensed that way (CC BY-NC 4.0).")
+                Text("• No unlawful use, and nothing high-risk, such as medical or military use.")
+                Text("• You can’t use it to improve other commercial AI models.")
+                Text("• It comes without any warranty, and you are responsible for how you use what it makes.")
+            }
+            Text("This is a summary. The licences are what counts.").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                if let url = URL(string: licence) { Link("IndexTTS2 licence", destination: url) }
+                Link("MaskGCT licence", destination: URL(string: "https://creativecommons.org/licenses/by-nc/4.0/")!)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Agree and Download") { agreed(); dismiss() }.buttonStyle(.borderedProminent)
+            }.padding(.top, 4)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(20)
+        .frame(width: 460)
     }
 }
 

@@ -224,16 +224,29 @@ def _hf_cache_copy(repo: str, rev: str, name: str, size: int, sha: str) -> Path 
     return p if p.stat().st_size == size and _sha256(p) == sha else None
 
 
-def _fetch(status: dict, url: str, target: Path, size: int, sha: str, done_bytes: int, total: int) -> None:
+def _fetch(status: dict, url: str, target: Path, size: int, sha: str, done_bytes: int, total: int,
+           what: str = "voices", check=lambda: None) -> None:
+    """Downloads a file, carrying on with one that was interrupted. `check` is called all along, and stops it by raising."""
     part = target.with_name(target.name + ".part")
+    if part.exists() and part.stat().st_size >= size:  # interrupted while it was being checked: there's nothing to carry on
+        if part.stat().st_size == size and _sha256(part) == sha:
+            part.rename(target)
+            return
+        part.unlink()
     # System curl uses the macOS certificate store, which a bundled Python may not have.
     proc = system.popen([system.curl(), "-sSL", "--fail", "--retry", "3", "-C", "-", "-o", str(part), url],
                         stderr=subprocess.PIPE, text=True)
-    while proc.poll() is None:
-        got = part.stat().st_size if part.exists() else 0
-        status["progress"] = (done_bytes + got) / total
-        status["message"] = f"Downloading voices… {int(100 * status['progress'])}%"
-        time.sleep(0.4)
+    try:
+        while proc.poll() is None:
+            check()
+            got = part.stat().st_size if part.exists() else 0
+            status["progress"] = (done_bytes + got) / total
+            status["message"] = f"Downloading {what}… {int(100 * status['progress'])}%"
+            time.sleep(0.4)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
     if proc.returncode != 0:
         raise RuntimeError(f"Download failed: {proc.stderr.read().strip() or 'network error'}")
     if part.stat().st_size != size:

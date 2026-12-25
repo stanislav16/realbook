@@ -6,7 +6,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).parent
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 MAC = sys.platform == "darwin"
 
 datas = [
@@ -14,6 +14,7 @@ datas = [
     (str(ROOT / "realbook" / "samples"), "realbook/samples"),
     # Run by the emotions add-on's own Python, so it must be there as a file
     (str(ROOT / "realbook" / "emotion_worker.py"), "realbook"),
+    (str(ROOT / "realbook" / "emotions-requirements.txt"), "realbook"),
     # Kokoro: tokenizer config, and espeak-ng's pronunciation data
     *collect_data_files("kokoro_onnx"),
     *collect_data_files("espeakng_loader"),

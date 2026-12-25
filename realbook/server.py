@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ahead, claude_analyzer, emotions, importer, export, heuristic, lines, review, kokoro_tts, local_analyzer, model_finder, designed, remote, store, system, tts, voices
+from . import ahead, claude_analyzer, emotions, emotions_setup, importer, export, heuristic, lines, review, kokoro_tts, local_analyzer, model_finder, designed, remote, store, system, tts, voices
 
 HERE = Path(__file__).resolve().parent
 app = FastAPI(title="RealBook")
@@ -147,6 +147,25 @@ def update_settings(s: SettingsUpdate):
 def install_kokoro():
     """Download the natural-voice model, then re-cast every book with it."""
     return kokoro_tts.install_async(on_done=store.recast_all)
+
+
+class Agreement(BaseModel):
+    agree: bool = False
+
+
+@app.post("/api/emotions/install")
+def install_emotions(a: Agreement):
+    """Download the emotions add-on. Its makers' licences have to be accepted first."""
+    if not a.agree:
+        raise HTTPException(400, "IndexTTS2's licence has to be accepted first")
+    if not emotions_setup.supported():
+        raise HTTPException(400, "Emotions need a Mac with Apple silicon and 16 GB of memory")
+    return emotions_setup.install_async(on_done=lambda: emotions.set_enabled(True))
+
+
+@app.post("/api/emotions/stop")
+def stop_emotions():
+    return emotions_setup.stop()
 
 
 @app.post("/api/{engine}/install")

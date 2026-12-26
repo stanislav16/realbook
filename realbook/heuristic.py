@@ -765,13 +765,17 @@ def line_styles(segments: list[dict]) -> dict[int, str]:
 
 
 # Words quoted inside a sentence, with the marks around them: the way you say ‘Harkonnen,’ here.
-QUOTED = re.compile(r"(?<=[\w’')—–-] )(?:“((?:[^“”!?….]|\.(?!\s)){1,90}?)”|‘((?:[^‘’!?….]|\.(?!\s)|’(?=\w)){1,90}?)’|\"((?:[^\"!?….]|\.(?!\s)){1,90}?)\")(?!\w)")
+QUOTED = re.compile(r"(?:(?<=[\w’'),;:—–-] )|(?<=[—–(])|^)(?:“((?:[^“”!?….]|\.(?!\s)){1,300}?)”|‘((?:[^‘’!?….]|\.(?!\s)|’(?=\w)){1,300}?)’|\"((?:[^\"!?….]|\.(?!\s)){1,300}?)\")(?!\w)")
 
 
 def without_marks(text: str) -> str:
     """The voices pause at quotation marks, as if reading out a title (up to 0.4 s, where the same
     sentence without them has no pause at all), so they don't see those around a few words of a sentence."""
-    return QUOTED.sub(lambda m: next(g for g in m.groups() if g), text)
+    def bare(m: re.Match) -> str:
+        words = next(g for g in m.groups() if g)
+        # a dash inside a quoted name (“Cranks—Effing-Turners”) isn't a pause either
+        return re.sub(r"(?<=\w)[—–](?=\w)", " ", words) if len(words.split()) <= 3 else words
+    return QUOTED.sub(bare, text)
 
 
 def as_said(segments: list[dict], seg: dict) -> str:

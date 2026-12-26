@@ -14,7 +14,7 @@ from .abbrev import ENDS_WITH_ABBREVIATION
 from .heuristic import SPEECH_VERBS
 
 MAX_SEGMENT_CHARS = 320
-SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”’']?\s+(?=[\"“‘'(]?[A-Z0-9])")
+SENTENCE_END = re.compile(r"(?:(?<=[.!?…])|(?<=[.!?…][\"”’']))\s+(?=[\"“‘'(]?[A-Z0-9])")
 DASHES = " \t([—–-"
 
 
@@ -96,25 +96,42 @@ def _chunks(text: str) -> list[str]:
 # that sentence, not something said. Cut out as a line of its own, it left half a second or more of
 # silence on both sides, like the title of a book being read out.
 QUOTED_WORDS = 12
+QUOTED_CLAUSE = 45  # when it carries on the sentence in lower case and nobody says it
 _VERB = "(?:%s)" % "|".join(SPEECH_VERBS)
 _VERB_BEFORE = re.compile(r"\b(?!called\b)%s(?:\s+\w+ly)?$" % _VERB, re.IGNORECASE)  # a place called “Sietch Tabr”
 _TAG_NEXT = re.compile(r"(?:\w+\s+){0,2}%s\b" % _VERB, re.IGNORECASE)
+_TAG_SOON = re.compile(r"(?:[\w’'-]+\s+){0,5}%s\b" % _VERB, re.IGNORECASE)
+_VERB_IN = re.compile(r"\b(?!called\b)%s\b" % _VERB, re.IGNORECASE)
 _LEADS_ON = re.compile(r"\b(?:called|named|labell?ed|titled|entitled|words?|terms?|phrase|names?|an?|the|of|as|his|her|its|their|"
                        r"my|our|your|by|for|from|in|to|or|and|with|was|were|is|are|means?|meant)$", re.IGNORECASE)
 
 
 def in_sentence(before: str, quote: str, after: str, narrators: bool = False) -> bool:
     """Whether a quote is only some words of the narrator's sentence, given the text around it in its
-    paragraph. `narrators`: it's known that nobody in the book says it."""
+    paragraph (`before` is empty when the quote opens it). `narrators`: it's known that nobody in the
+    book says it."""
     before, quote, after = before.rstrip(), quote.strip(), after.lstrip()
-    if not re.search(r"[\w’')]$", before) or len(quote.split()) > QUOTED_WORDS or re.search(r"[!?…—–-]$|[.!?…]\s|\.\.", quote):
+    if re.search(r"[!?…—–-]$|[.!?…]\s|\.\.", quote):
         return False
     goes_on = after[:1].islower() or after[:1] in tuple(",;:)")
     if goes_on and _TAG_NEXT.match(after):
         return False  # “Come here” he said
+    small, few = quote[:1].islower(), len(quote.split()) <= QUOTED_WORDS
+    if not before:  # “Old Cranks” as the delegates came to be called
+        return few and after[:1].islower() and quote[-1:].isalnum() and not _TAG_SOON.match(after)
+    clause = re.split(r"[.!?…;]\s", before)[-1]
+    if before[-1] == ",":  # one of the songs, “Brown Repose,” has changed; but not: he said, “Come,” and left
+        name = all(w[:1].isupper() or len(w) <= 3 for w in quote.split()) and quote[:1].isupper()
+        return few and goes_on and (name or narrators) and not _VERB_IN.search(clause)
+    if before[-1] in "—–":  # its height was anchored—“fixed.”
+        return few and small and narrators
+    if not re.search(r"[\w’')]$", before):
+        return False
+    if not few:  # they met “in the common belief that there exists …”
+        return narrators and small and len(quote.split()) <= QUOTED_CLAUSE and not _VERB_BEFORE.search(before)
     if _VERB_BEFORE.search(before):  # he said “idiot” to him; but not: he said “Come here” and left
-        return goes_on and (narrators or quote[:1].islower() and len(quote.split()) <= 3)
-    return narrators or goes_on or quote[:1].islower() or bool(_LEADS_ON.search(before))
+        return goes_on and (narrators or small and len(quote.split()) <= 3)
+    return narrators or goes_on or small or bool(_LEADS_ON.search(before))
 
 
 def _speakable(s: str) -> bool:
@@ -177,7 +194,7 @@ def segment_chapter(text: str, style: str) -> list[dict]:
         for n, (start, end) in enumerate(spans):
             closed = end - start >= 2 and _ends_quote(p, end - 1, style)
             upto = spans[n + 1][0] if n + 1 < len(spans) else len(p)
-            if closed and not (prev_open and first_quote) and in_sentence(p[cursor:start], p[start + 1:end - 1], p[end:upto]):
+            if closed and not (prev_open and first_quote) and (p[cursor:start].strip() or not cursor) and in_sentence(p[cursor:start], p[start + 1:end - 1], p[end:upto]):
                 continue  # stays in the narrator's sentence, with its marks
             pieces.append(("narration", p[cursor:start], False, None))
             inner = p[start + 1 : end - 1] if end - start >= 2 and _ends_quote(p, end - 1, style) else p[start + 1 : end]

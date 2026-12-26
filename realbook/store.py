@@ -214,7 +214,7 @@ def recast_all() -> None:
 
 
 SEGMENTS_VERSION = 2  # bump when segmentation rules change; prepare() re-chunks existing books
-QUOTED_VERSION = 1  # bump when what counts as words quoted inside a sentence changes (segmenter.in_sentence)
+QUOTED_VERSION = 2  # bump when what counts as words quoted inside a sentence changes (segmenter.in_sentence)
 PROFILE_VERSION = 2  # bump when the free analyzer's voice profiling changes; prepare() re-profiles books
 CAST_VERSION = 5  # bump when voice descriptions or design settings change; prepare() re-casts every book
 #                   5: neutral delivery, no manners in descriptions
@@ -365,17 +365,23 @@ def join_quoted_words(book: dict) -> bool:
     left, right = "‘’" if book.get("quote_style") == "single" else "“”"
     changed = False
     for ci, ch in enumerate(book["chapters"]):
-        old, runs = ch["segments"], []  # runs: lines that become one stretch of text, as [(old line, its text)]
+        old, runs, opened = ch["segments"], [], []  # runs: lines that become one stretch of text, as [(old line, its text)]
         joined = False
         for i, s in enumerate(old):
             prev, nxt = old[i - 1] if i else None, old[i + 1] if i + 1 < len(old) else None
+            opens = not (prev and prev["para"] == s["para"])  # “Old Cranks” as the delegates came to be called
             inside = (s["kind"] == "dialogue" and not s.get("speaker") and not s["cont"]
-                      and prev and prev["kind"] == "narration" and prev["para"] == s["para"]
+                      and (opens or prev["kind"] == "narration")
                       and not (nxt and nxt["q"] == s["q"])
-                      and segmenter.in_sentence(prev["text"], s["text"], nxt["text"] if nxt and nxt["kind"] == "narration" and nxt["para"] == s["para"] else "",
+                      and segmenter.in_sentence("" if opens else prev["text"], s["text"], nxt["text"] if nxt and nxt["kind"] == "narration" and nxt["para"] == s["para"] else "",
                                                 narrators=bool(s.get("by_hand"))))  # set to the narrator, by a review or in the app
-            if inside:
-                runs[-1].append((s, f" {left}{s['text']}{right}"))
+            if inside and opens:
+                starts_run = {k: v for k, v in s.items() if k != "by_hand"} | {"kind": "narration", "q": None, "speaker": None}
+                runs.append([(starts_run, f"{left}{s['text']}{right}")])
+                opened.append(runs[-1])
+                joined = True
+            elif inside:
+                runs[-1].append((s, f"{'' if prev['text'][-1:] in '—–' else ' '}{left}{s['text']}{right}"))
                 joined = True
             elif (runs and s["kind"] == "narration" and runs[-1][-1][0]["para"] == s["para"]
                   and (runs[-1][-1][0]["kind"] == "narration" or len(runs[-1]) > 1)):
@@ -386,7 +392,7 @@ def join_quoted_words(book: dict) -> bool:
             continue
         new, moved = [], {}
         for run in runs:
-            if all(s["kind"] == run[0][0]["kind"] for s, _ in run):  # nothing joined here: as it was
+            if not any(run is o for o in opened) and all(s["kind"] == run[0][0]["kind"] for s, _ in run):  # nothing joined here: as it was
                 for s, _ in run:
                     moved[s["id"]] = len(new)
                     new.append({**s, "id": len(new)})
@@ -408,6 +414,25 @@ def join_quoted_words(book: dict) -> bool:
         if ci == pos.get("chapter"):
             pos["segment"] = moved.get(pos["segment"], 0)
         changed = True
+    return changed
+
+
+def close_lost_marks(book: dict) -> bool:
+    """Puts back the closing mark of words quoted at the end of a sentence (fixed and “unfixed.”), which
+    splitting a paragraph into lines used to drop, so the voices don't see a quote that never ends."""
+    left, right = "‘’" if book.get("quote_style") == "single" else "“”"
+    changed = False
+    for ch in book["chapters"]:
+        for s in ch["segments"]:
+            if s["kind"] != "narration" or left not in s["text"]:
+                continue
+            parts = s["text"].split(left)
+            for i, part in enumerate(parts[1:], 1):
+                if right not in part and (m := re.search(r"[.!?…](?=\s+[A-Z“‘]|\s*$)", part)) and len(part[:m.end()].split()) <= segmenter.QUOTED_WORDS:
+                    parts[i] = part[:m.end()] + right + part[m.end():]
+            fixed = left.join(parts)
+            if fixed != s["text"]:
+                s["text"], changed = fixed, True
     return changed
 
 
@@ -473,7 +498,7 @@ def prepare() -> None:
         for s in list_books():
             book = load(s["id"])
             with lock(book["id"]):
-                if join_quoted_words(book):
+                if any([join_quoted_words(book), close_lost_marks(book)]):
                     save(book)
         values["quoted_version"] = QUOTED_VERSION
         save_settings(values)

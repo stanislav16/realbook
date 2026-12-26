@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import heuristic, importer, segmenter, system, voices
+from . import abbrev, heuristic, importer, segmenter, system, voices
 
 DATA_DIR = system.data_dir()
 BOOKS_DIR = DATA_DIR / "books"
@@ -543,20 +543,54 @@ def respellings() -> set[str]:
     return out
 
 
+_people: dict[tuple[str, str], bool] = {}  # (book, name) → whether that numbered name is a person
+
+
+def _numerals(book: dict, text: str) -> str:
+    """Roman numerals as they're said: "Elrood the Ninth", as he's a person, but "Appendix Three"."""
+    names = abbrev.numbered_names(text)
+    if not names:
+        return text
+    cast = {w.lower() for c in book.get("characters", []) for w in re.findall(r"[^\W\d_]{3,}", c["name"])}
+    people = set()
+    for name in names:
+        key = (book.get("id", ""), name.lower())
+        if name.lower() in cast:
+            people.add(name)
+            continue
+        if key not in _people:
+            _people[key] = abbrev.is_person(name, (s["text"] for ch in book.get("chapters", []) for s in ch["segments"]))
+        if _people[key]:
+            people.add(name)
+    return abbrev.roman(text, people)
+
+
 def spoken(book: dict, text: str) -> str:
     """`text` as the voices should say it: the book's names respelled the way they're pronounced
     ("Piter" → "Peter"), so every voice says them the same way every time."""
+    text = _numerals(book, text)
     say = book.get("pronunciations") or {}
     if not say:
         return text
     def key(w: str) -> str:
-        return w.lower().replace("’", "'")  # Muad'Dib and Muad’Dib are the same name
+        return re.sub("[’‘]", "'", w.lower())  # Muad'Dib and Muad’Dib are the same name
 
-    pattern = "|".join(re.escape(w).replace("’", "'").replace("'", "['’]") for w in sorted(say, key=len, reverse=True))
+    def bare(w: str) -> str:
+        return re.sub(r"[\s'’‘`´-]", "", w.lower())
+
+    def printed(w: str) -> str:
+        """The name as a book may print it: its apostrophe can be either mark, and where the book is
+        misprinted, turned round, beside a space, a hyphen or missing ("Muad‘Dib", "Muad’ Dib")."""
+        parts = re.split("['’‘]", w)
+        # "D’or" with nothing there could be another word
+        mark = r"(?:\s?['’‘`´]\s?|-)?" if len(parts) > 1 and min(map(len, parts)) > 2 else "['’‘]"
+        return mark.join(map(re.escape, parts))
+
+    pattern = "|".join(printed(w) for w in sorted(say, key=len, reverse=True))
     # A plural is said the same way: "the Harkonnens" as "the Harkuhnens".
     rx = re.compile(r"(?<![\w'’])(%s)(s?)(?![\w])" % pattern, re.IGNORECASE)
-    lower = {key(w): s for w, s in say.items()}
-    return rx.sub(lambda m: lower[key(m.group(1))] + m.group(2), text)
+    lower, misprinted = {key(w): s for w, s in say.items()}, {bare(w): s for w, s in say.items()}
+    return rx.sub(lambda m: (lower.get(key(m.group(1))) or misprinted[bare(m.group(1))]) + m.group(2), text)
 
 
 def voice_for(book: dict, seg: dict, chapter: int | None = None) -> dict:

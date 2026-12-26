@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import wave
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -928,7 +929,7 @@ def _save(samples: np.ndarray, text: str, out: Path) -> None:
 
 def _take_faults(engine: Engine, s: np.ndarray, text: str) -> tuple:
     """What's wrong with a take: (seconds of sound that isn't speech, words said wrong, how far the
-    tune is off, clipped end and dots run through, how loud the end is)."""
+    tune is off, clipped end, dots run through and croaks, how loud the end is)."""
     tune = intonation(text)
     clipped, rise = _ending(s) > CUT_DB, _end_rise(s) if tune else 1.0
     # A line with no tune to keep ("he said," "What then?" "…") is never off.
@@ -938,7 +939,7 @@ def _take_faults(engine: Engine, s: np.ndarray, text: str) -> tuple:
         off += max(0.0, _tail_lift(s) - MAX_TAIL_LIFT)
     ran_on = _dots_gaps(s, text)[1] if SPACED_DOTS in text else 0  # ran straight through the dots
     noise, wrong = _listen(engine, s, text)
-    return noise, wrong, off, int(clipped) + ran_on, _ending(s)
+    return noise, wrong, off, int(clipped) + ran_on + 2 * _croaks(s), _ending(s)
 
 
 def _short_enough(text: str) -> float:
@@ -1034,7 +1035,7 @@ def _listen(engine: Engine, samples: np.ndarray, text: str) -> tuple[float, list
     except Exception as e:  # a line is better unchecked than not made
         print(f"[designed] the listener failed: {e!r}", flush=True)
         return 0.0, []
-    return _stray(samples, text, result), _wrong_words(text, result.text)
+    return _stray(samples, text, result), _wrong_words(text, result.text) + _wrong_names(text, result.text)
 
 
 def _stray(samples: np.ndarray, text: str, result) -> float:
@@ -1096,6 +1097,55 @@ def _wrong_words(text: str, heard: str) -> list[tuple[int, str]]:
     return wrong
 
 
+# Spellings that sound alike, so a name can be compared with what the listener wrote down for it
+# ("Mooahdeeb" with "Mu'adib"), in the order they're replaced.
+_SOUNDS = [(re.compile(a), b) for a, b in (
+    ("yy", "y"), ("ph", "f"), ("tch|sch|sh|ch", "C"), ("th", "t"), ("gh", "g"), ("ck", "k"), ("qu", "ku"), ("x", "ks"),
+    ("oo|ou|ew(?![aeiou])|ue", "u"), ("ee|ea|ie|ei|ey|y", "i"), ("ai|ay", "e"), ("ah|aw(?![aeiou])|au|oa|oh|o", "a"),
+    ("c|q", "k"), ("z", "s"), ("j", "g"), ("h", ""), ("C", "c"), (r"(.)\1+", r"\1"))]
+_ALIKE = [set(p) for p in ("td", "kg", "pb", "fv", "sc", "cg", "kc", "mn", "wu")]
+# A name this far from what was heard was said wrong. "Mooahdeeb" heard as "muadib" is 0 away, as
+# "moudib" (a syllable lost) 1, as "moord" 2.5.
+NAME_OFF = 1.5
+
+
+def _sounds(text: str) -> str:
+    text = re.sub(r"[^a-z]", "", unicodedata.normalize("NFD", text.lower()))
+    for rx, by in _SOUNDS:
+        text = rx.sub(by, text)
+    return text
+
+
+def _name_distance(name: str, heard: str) -> tuple[float, str]:
+    """How far `name` is from the part of `heard` most like it, both by sound, and that part."""
+    said, got = _sounds(name), _sounds(heard)
+    vowels = set("aeiu")
+    row = [(0.0, j) for j in range(len(got) + 1)]  # (distance, where in `got` it starts)
+    for i, x in enumerate(said, 1):
+        new = [(float(i), 0)]
+        for j, y in enumerate(got, 1):
+            swap = 0 if x == y else 0.5 if {x, y} <= vowels or {x, y} in _ALIKE else 1
+            new.append(min((row[j - 1][0] + swap, row[j - 1][1]), (row[j][0] + 1, row[j][1]),
+                           (new[j - 1][0] + (0.5 if y in vowels else 1), new[j - 1][1])))
+        row = new
+    end = min(range(len(row)), key=lambda j: row[j][0])
+    return row[end][0], got[row[end][1]:end]
+
+
+def _wrong_names(text: str, heard: str) -> list[tuple[int, str]]:
+    """The names in `text` the voice said as something else, as _wrong_words gives them. The voices
+    guess at a made-up name afresh each time, and now and then lose a syllable of it."""
+    respelled, wrong = store.respellings(), []
+    for i, w in enumerate(re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", text)):
+        name = re.sub(r"['’]s$", "", w)
+        if len(_sounds(name)) < 4 or not (name.lower() in respelled or name[0].isupper() and not name.isupper() and not _known(name.lower())):
+            continue
+        off, part = _name_distance(name, heard)
+        if off >= NAME_OFF:
+            wrong.append((i, part))
+    return wrong
+
+
 def intonation(text: str) -> str:
     """How the end of `text` should sound: "statement" (falls or stays level), "question" (rises), or
     "" (anything goes: a wh-question, a line trailing off)."""
@@ -1104,6 +1154,48 @@ def intonation(text: str) -> str:
         sentences = re.split(r"(?<=[.!?…])\s+", end.replace(SPACED_DOTS, "…").strip(CLOSERS + "“‘ "))
         return "" if WH_QUESTION.match(sentences[-1].lstrip(CLOSERS + "“‘ ")) else "question"
     return "statement" if end.endswith((".", "!")) and not end.endswith(SPACED_DOTS) else ""
+
+
+# Now and then the voice comes back from a pause with a croak, an octave too low, before it finds its
+# pitch: it sounds like someone else for a moment ("sanctuary, | and that" in Dune). Of 1,200 pauses
+# in 479 saved lines, 1.3% were followed by this much of it, and most by none.
+CROAK_SECONDS = 0.06
+
+
+def _croaks(samples: np.ndarray) -> int:
+    """How many of the clip's pauses are followed by a croak (see CROAK_SECONDS)."""
+    hop, size = SAMPLE_RATE // 100, SAMPLE_RATE // 20
+    if len(samples) < size + hop:
+        return 0
+    frames = np.lib.stride_tricks.sliding_window_view(samples, size)[::hop]
+    level = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-6)
+    # Pitch by autocorrelation, at a quarter of the rate, between 70 and 450 Hz
+    x = frames[:, ::4] - frames[:, ::4].mean(axis=1, keepdims=True)
+    window, rate, n = np.hanning(x.shape[1]), SAMPLE_RATE // 4, 1024
+    low, high = rate // 450, rate // 70 + 1
+    own = np.fft.irfft(np.abs(np.fft.rfft(x * window, n, axis=1)) ** 2, axis=1)[:, :high]
+    shape = np.fft.irfft(np.abs(np.fft.rfft(window, n)) ** 2)[:high]
+    alike = own / (own[:, :1] + 1e-12) / (shape / shape[0])
+    lag = low + alike[:, low:].argmax(axis=1)
+    pitch, voiced = rate / lag, alike[np.arange(len(lag)), lag]
+    clear = (voiced > 0.7) & (level > level.max() - 20)
+    if clear.sum() < 20:
+        return 0
+    deep = (pitch < 0.66 * np.median(pitch[clear])) & (voiced > 0.4) & (level > np.median(level[clear]) - 9)
+    loud = level > level.max() - 35
+    found = quiet = 0
+    for i in range(len(loud)):
+        if not loud[i]:
+            quiet += 1
+            continue
+        if 12 <= quiet < i:  # sound again after a pause, which isn't the clip's start
+            run = longest = 0
+            for d in deep[i:i + 22]:
+                run = run + 1 if d else 0
+                longest = max(longest, run)
+            found += longest >= CROAK_SECONDS * 100
+        quiet = 0
+    return found
 
 
 def _ending(samples: np.ndarray) -> float:

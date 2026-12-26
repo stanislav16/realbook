@@ -24,11 +24,12 @@ OTHERS = {"etc": "et cetera", "Jr": "Junior", "Sr": "Senior"}
 _titles = "|".join(sorted(TITLES, key=len, reverse=True))
 _TITLE = re.compile(rf"\b({_titles})\.(?=\s|$)")
 _OTHER = re.compile(rf"\b({'|'.join(OTHERS)})\.")
-_SAINT = re.compile(r"\bSt\.(?=\s+[A-Z])")
+_CAPITAL = "[A-ZÀ-ÖØ-Þ]"  # a name can be respelled with an accent: "St. Ália"
+_SAINT = re.compile(rf"\bSt\.(?=\s+{_CAPITAL})")
 _STREET = re.compile(r"\bSt\.")
 _NUMBER = re.compile(r"\bNo\.(?=\s*\d)")
 _ACRONYM = re.compile(r"\b(?:[A-Z]\.){2,}")
-_INITIAL = re.compile(r"\b([B-HJ-Z])\.(?=\s+[A-Z])")  # "J. Smith"; not "A." or "I.", which are usually words
+_INITIAL = re.compile(rf"\b([B-HJ-Z])\.(?=\s+{_CAPITAL})")  # "J. Smith"; not "A." or "I.", which are usually words
 _EG_IE = [(re.compile(r"\be\.g\.,?", re.I), "for example,"), (re.compile(r"\bi\.e\.,?", re.I), "that is,")]
 
 # A chunk of text that ends in one of these must not be treated as a finished sentence.
